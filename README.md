@@ -1,0 +1,71 @@
+# Simple AdBlocker
+
+Chrome Manifest V3 準拠の軽量・実用的な広告ブロッカー拡張機能です。  
+TypeScript + Vite + Vitest を用いて構築し、ランタイム依存ライブラリを持たないシンプルな構成を目指しています。
+
+> [!NOTE]
+> 現在このリポジトリは設計・計画ドキュメントを整備した初期状態です。実際のソースコード実装は [実装計画](./docs/implementation-plan.md) に沿って順次進めます。
+
+## 主な機能
+
+- **ネットワーク広告・トラッカーブロック（DNR）**: Chrome の `declarativeNetRequest` を用い、海外主要広告ネットワーク・日本の主要広告配信ドメイン・主要トラッカーを厳選内蔵ルールで高速にブロックします。
+- **ページ内広告枠の非表示（コスメティックフィルタ）**: `document_start` タイミングで広告コンテナを CSS 非表示にし、動的挿入要素も監視・カウントします。
+- **ポップアップ UI（日本語）**:
+  - 全体の ON / OFF 切り替え
+  - 現在表示中サイトの許可（ホワイトリスト）ON / OFF 切り替え＆登録済み許可サイト一覧の管理
+  - このページでのブロック数（通信ブロック / 広告枠非表示の内訳）および累計ブロック数の表示・リセット
+  - 設定変更時の再読み込み案内
+- **ツールバーバッジ表示**: 現在のタブでブロックした広告数（または停止中 `OFF` / `許可`）をリアルタイム表示します。
+
+## 技術スタック
+
+- **プラットフォーム**: Chrome Extension Manifest V3
+- **言語 / ビルド**: TypeScript (`strict: true`), Vite
+- **テスト**: Vitest
+- **ランタイム依存**: なし（`devDependencies` のみ）
+
+## 予定ディレクトリ構成
+
+```text
+adblocker/
+├── AGENTS.md                     # エージェント・開発者向け規約と不変条件
+├── README.md                     # 本ファイル
+├── docs/
+│   ├── architecture.md           # システム構成・ビルド・メッセージング・ストレージ設計
+│   ├── filtering-policy.md       # 広告・トラッカールールおよび誤検知防止方針
+│   └── implementation-plan.md    # マイルストーン別の実装計画と検証手順
+├── public/manifest.json          # Chrome Manifest V3 マニフェスト
+├── scripts/                      # ビルドスクリプト・PNGアイコン生成スクリプト
+├── src/
+│   ├── shared/                   # 共通型・ドメイン判定・Chrome Storage ラッパー
+│   ├── rules/                    # DNR ネットワークルール定義・コスメティックセレクタ
+│   ├── background/               # Service Worker・DNR 同期・バッジ/統計管理
+│   ├── content/                  # CSS 注入・MutationObserver 計測
+│   └── popup/                    # ポップアップ UI
+└── tests/                        # Vitest ユニットテスト
+```
+
+## ビルドと Chrome への読み込み手順（実装完了後）
+
+```bash
+# 1. 依存パッケージのインストール（devDependencies のみ）
+npm install
+
+# 2. 型チェック・テスト・ビルド
+npm run typecheck
+npm test
+npm run build
+```
+
+ビルドが成功すると `dist/` ディレクトリに拡張機能一式が出力されます。
+
+1. Chrome で `chrome://extensions/` を開く
+2. 右上の「デベロッパーモード」を ON にする
+3. 「パッケージ化されていない拡張機能を読み込む」をクリックし、`dist` フォルダを選択する
+
+## ドキュメント
+
+- [AGENTS.md](./AGENTS.md) — 設計上の不変条件・コーディング規約・完了条件
+- [docs/architecture.md](./docs/architecture.md) — アーキテクチャ詳細設計
+- [docs/filtering-policy.md](./docs/filtering-policy.md) — フィルタリング方針とルール定義基準
+- [docs/implementation-plan.md](./docs/implementation-plan.md) — 実装計画と検証チェックリスト
