@@ -1,0 +1,50 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { DnrBlockRule, validateDnrRules } from '../src/rules/networkDomains.js';
+
+const distDir = path.resolve(process.cwd(), 'dist');
+const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+describe('dist build artifacts', () => {
+  it('contains valid manifest, self-contained content script, icons, and DNR rules', () => {
+    const manifestPath = path.join(distDir, 'manifest.json');
+    expect(fs.existsSync(manifestPath)).toBe(true);
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      icons: Record<string, string>;
+      background: { service_worker: string };
+      content_scripts: Array<{ js: string[] }>;
+      action: { default_popup: string };
+      declarative_net_request: { rule_resources: Array<{ path: string }> };
+    };
+
+    const requiredFiles = [
+      manifest.background.service_worker,
+      ...manifest.content_scripts.flatMap((cs) => cs.js),
+      manifest.action.default_popup,
+      ...Object.values(manifest.icons),
+      ...manifest.declarative_net_request.rule_resources.map((r) => r.path),
+    ];
+
+    for (const relPath of requiredFiles) {
+      expect(fs.existsSync(path.join(distDir, relPath)), `Missing dist file: ${relPath}`).toBe(true);
+    }
+
+    for (const iconRelPath of Object.values(manifest.icons)) {
+      const iconBuf = fs.readFileSync(path.join(distDir, iconRelPath));
+      expect(iconBuf.subarray(0, 8).equals(PNG_MAGIC), `Invalid PNG header: ${iconRelPath}`).toBe(
+        true,
+      );
+    }
+
+    const contentJs = fs.readFileSync(path.join(distDir, 'content.js'), 'utf8');
+    expect(/^\s*import\s/m.test(contentJs)).toBe(false);
+    expect(/\bimport\s+[\w*{]/.test(contentJs)).toBe(false);
+
+    const rules = JSON.parse(
+      fs.readFileSync(path.join(distDir, 'rules/ad_rules.json'), 'utf8'),
+    ) as DnrBlockRule[];
+    expect(() => validateDnrRules(rules)).not.toThrow();
+  });
+});

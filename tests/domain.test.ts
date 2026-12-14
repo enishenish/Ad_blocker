@@ -3,8 +3,10 @@ import {
   extractHostname,
   isHostAllowlisted,
   isSupportedPageUrl,
+  isValidDomain,
   normalizeAllowlist,
   normalizeDomain,
+  removeMatchingAllowlistEntries,
 } from '../src/shared/domain.js';
 
 describe('domain utilities', () => {
@@ -24,10 +26,30 @@ describe('domain utilities', () => {
     expect(extractHostname('not a url')).toBeNull();
   });
 
-  it('normalizes and deduplicates allowlist domains', () => {
+  it('validates safe domain, localhost, and IPv4 strings', () => {
+    expect(isValidDomain('example.com')).toBe(true);
+    expect(isValidDomain('WWW.Example.CO.JP.')).toBe(true);
+    expect(isValidDomain('localhost')).toBe(true);
+    expect(isValidDomain('127.0.0.1')).toBe(true);
+
+    expect(isValidDomain('')).toBe(false);
+    expect(isValidDomain('bad domain.com')).toBe(false);
+    expect(isValidDomain('https://example.com')).toBe(false);
+    expect(isValidDomain('example.com/path')).toBe(false);
+    expect(isValidDomain('999.0.0.1')).toBe(false);
+    expect(isValidDomain('-invalid.com')).toBe(false);
+  });
+
+  it('normalizes, validates, and deduplicates allowlist domains', () => {
     expect(normalizeDomain('  WWW.Example.COM. ')).toBe('example.com');
     expect(
-      normalizeAllowlist(['www.example.com', 'EXAMPLE.COM', 'sub.site.jp.', '']),
+      normalizeAllowlist([
+        'www.example.com',
+        'EXAMPLE.COM',
+        'sub.site.jp.',
+        'https://bad.example.com/path',
+        '',
+      ]),
     ).toEqual(['example.com', 'sub.site.jp']);
   });
 
@@ -42,5 +64,14 @@ describe('domain utilities', () => {
     expect(isHostAllowlisted('notexample.com', allowlist)).toBe(false);
     expect(isHostAllowlisted('example.org', allowlist)).toBe(false);
     expect(isHostAllowlisted(null, allowlist)).toBe(false);
+  });
+
+  it('removes both exact and parent domain entries when un-allowlisting a subdomain', () => {
+    const allowlist = ['example.com', 'news.example.com', 'other.jp'];
+    expect(removeMatchingAllowlistEntries(allowlist, 'news.example.com')).toEqual(['other.jp']);
+    expect(removeMatchingAllowlistEntries(allowlist, 'example.com')).toEqual([
+      'news.example.com',
+      'other.jp',
+    ]);
   });
 });

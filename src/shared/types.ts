@@ -35,11 +35,29 @@ export interface PopupState {
   };
 }
 
-export type RuntimeMessage =
+export type PopupToBackgroundMessage =
   | { type: 'GET_POPUP_STATE'; tabId?: number }
-  | { type: 'SET_GLOBAL_ENABLED'; enabled: boolean }
-  | { type: 'TOGGLE_ALLOWLIST'; domain: string; allowlisted: boolean }
-  | { type: 'REMOVE_ALLOWLIST_DOMAIN'; domain: string }
-  | { type: 'RESET_TOTAL_COUNT' }
-  | { type: 'REPORT_COSMETIC_COUNT'; count: number }
-  | { type: 'APPLY_CONTENT_STATE'; enabled: boolean; allowlist: string[] };
+  | { type: 'SET_GLOBAL_ENABLED'; enabled: boolean; tabId?: number }
+  | { type: 'TOGGLE_ALLOWLIST'; domain: string; allowlisted: boolean; tabId?: number }
+  | { type: 'REMOVE_ALLOWLIST_DOMAIN'; domain: string; tabId?: number }
+  | { type: 'RESET_TOTAL_COUNT'; tabId?: number };
+
+export type ContentToBackgroundMessage = {
+  type: 'REPORT_COSMETIC_COUNT';
+  count: number;
+};
+
+export type BackgroundToContentMessage = {
+  type: 'APPLY_CONTENT_STATE';
+  enabled: boolean;
+  allowlist: string[];
+};
+
+export type RuntimeMessage =
+  | PopupToBackgroundMessage
+  | ContentToBackgroundMessage
+  | BackgroundToContentMessage;
+
+export interface MessageErrorResponse {
+  error: string;
+}

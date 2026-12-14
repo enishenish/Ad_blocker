@@ -54,7 +54,6 @@ export const SITE_SPECIFIC_SELECTORS: Readonly<Record<string, readonly string[]>
   ],
   'yahoo.co.jp': [
     '[data-ylk*="pos:ad"]',
-    '.yads_ad_item',
   ],
 };
 

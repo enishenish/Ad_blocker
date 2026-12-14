@@ -7,11 +7,15 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "check": "npm run typecheck && npm run build && npm test"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.12",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"

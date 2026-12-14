@@ -44,7 +44,9 @@ adblocker/
    - Chrome MV3 の `content_scripts` は ES Module の `import` 文を直接実行できない。
    - `dist/content.js` は必ず単一 IIFE バンドル（`import` 文ゼロ）としてビルドすること。
 2. **Background Service Worker の自己完結 ESM バンドル**
-   - `dist/background.js` は `inlineDynamicImports: true` を指定した単一 ESM バンドルとしてビルドすること。
+   - `dist/background.js` は `codeSplitting: false` を指定した単一 ESM バンドルとしてビルドすること。
+3. **メッセージ送信元の認可（Sender Authorization）**
+   - `chrome.runtime.onMessage` では `sender.id === chrome.runtime.id` を必ず検証し、設定変更・統計リセット等の管理系メッセージは `!sender.tab`（Popup 等の拡張内部ページのみ）に限定すること。
 3. **DNR ルールの単一ソース管理**
    - ネットワークブロックルールは `src/rules/networkDomains.ts` で TypeScript として管理し、ビルド時に重複排除・スキーマ検証を行って `dist/rules/ad_rules.json` を自動生成する。
    - `dist/` 配下の生成物は直接編集しない。
@@ -72,9 +74,8 @@ adblocker/
 
 実装・変更を行った際は、以下がすべて成功することを完了条件とする。
 
-1. `npm run typecheck` — TypeScript の型エラーが 0 件であること
-2. `npm test` — Vitest の全ユニットテストがパスすること
-3. `npm run build` — `dist/` に拡張機能一式が生成され、`dist/content.js` に `import ` 文が含まれないこと、かつ `dist/rules/ad_rules.json` が有効な JSON ルール配列であること
+1. `npm run check` — `typecheck`・`build`・`test`（ユニット / DOM / 誤検知回帰 / ビルド成果物検証）が一括で成功すること
+2. `npm run test:e2e` — Playwright による実 Chromium 拡張 E2E テストがパスすること（`dist/content.js` に `import ` 文が含まれないこと、かつ `dist/rules/ad_rules.json` が有効な JSON ルール配列であることも自動検証済み）
 
 ## ドキュメント索引
 

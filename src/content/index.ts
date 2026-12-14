@@ -3,51 +3,19 @@ import { extractHostname, isHostAllowlisted } from '../shared/domain.js';
 import { getSettings } from '../shared/storage.js';
 import { RuntimeMessage } from '../shared/types.js';
 
-const STYLE_ELEMENT_ID = 'simple-adblocker-cosmetic';
+export const STYLE_ELEMENT_ID = 'simple-adblocker-cosmetic';
 
-let observer: MutationObserver | null = null;
-let countTimer: ReturnType<typeof setTimeout> | null = null;
-let lastReportedCount = -1;
-let isCurrentlyActive = false;
-
-function removeCosmeticStyle(): void {
-  const existing = document.getElementById(STYLE_ELEMENT_ID);
-  if (existing) {
-    existing.remove();
-  }
-}
-
-function injectCosmeticStyle(selectors: readonly string[]): void {
-  const css = buildCosmeticCss(selectors);
-  if (!css) {
-    return;
-  }
-
-  let styleEl = document.getElementById(STYLE_ELEMENT_ID) as HTMLStyleElement | null;
-  if (!styleEl) {
-    styleEl = document.createElement('style');
-    styleEl.id = STYLE_ELEMENT_ID;
-    const parent = document.head ?? document.documentElement;
-    if (parent) {
-      parent.appendChild(styleEl);
-    }
-  }
-  if (styleEl.textContent !== css) {
-    styleEl.textContent = css;
-  }
-}
-
-function countMatchingElements(selectors: readonly string[]): number {
-  if (!document.documentElement || selectors.length === 0) {
+export function countMatchingElements(doc: Document, selectors: readonly string[]): number {
+  if (!doc.documentElement || selectors.length === 0) {
     return 0;
   }
   try {
-    return document.querySelectorAll(selectors.join(',')).length;
+    return doc.querySelectorAll(selectors.join(',')).length;
   } catch {
     let count = 0;
     for (const selector of selectors) {
       try {
-        count += document.querySelectorAll(selector).length;
+        count += doc.querySelectorAll(selector).length;
       } catch {
         // Ignore invalid selector in fallback mode.
       }
@@ -56,101 +24,152 @@ function countMatchingElements(selectors: readonly string[]): number {
   }
 }
 
-function reportCosmeticCount(count: number): void {
-  if (count === lastReportedCount) {
-    return;
-  }
-  lastReportedCount = count;
-  const msg: RuntimeMessage = { type: 'REPORT_COSMETIC_COUNT', count };
-  try {
-    void chrome.runtime.sendMessage(msg).catch(() => undefined);
-  } catch {
-    // Ignore when extension context is invalidated.
-  }
-}
+export function createCosmeticController(
+  doc: Document,
+  getHref: () => string,
+  reportCount: (count: number) => void,
+) {
+  let observer: MutationObserver | null = null;
+  let countTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastReportedCount = -1;
+  let isCurrentlyActive = false;
 
-function scheduleCountUpdate(selectors: readonly string[]): void {
-  if (!isCurrentlyActive) {
-    return;
+  function removeCosmeticStyle(): void {
+    const existing = doc.getElementById(STYLE_ELEMENT_ID);
+    if (existing) {
+      existing.remove();
+    }
   }
-  if (countTimer !== null) {
-    return;
-  }
-  countTimer = setTimeout(() => {
-    countTimer = null;
-    if (!isCurrentlyActive) {
+
+  function injectCosmeticStyle(selectors: readonly string[]): void {
+    const css = buildCosmeticCss(selectors);
+    if (!css) {
       return;
     }
-    const count = countMatchingElements(selectors);
-    reportCosmeticCount(count);
-  }, 250);
-}
 
-function stopObserver(): void {
-  if (observer) {
-    observer.disconnect();
-    observer = null;
-  }
-  if (countTimer !== null) {
-    clearTimeout(countTimer);
-    countTimer = null;
-  }
-}
-
-function startObserver(selectors: readonly string[]): void {
-  if (observer || !document.documentElement) {
-    return;
-  }
-  observer = new MutationObserver(() => {
-    scheduleCountUpdate(selectors);
-  });
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-  });
-}
-
-function applyContentState(enabled: boolean, allowlist: readonly string[]): void {
-  const hostname = extractHostname(window.location.href);
-  const shouldHide = enabled && !isHostAllowlisted(hostname, allowlist);
-  isCurrentlyActive = shouldHide;
-
-  if (!shouldHide) {
-    stopObserver();
-    removeCosmeticStyle();
-    if (lastReportedCount > 0) {
-      reportCosmeticCount(0);
+    let styleEl = doc.getElementById(STYLE_ELEMENT_ID) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = doc.createElement('style');
+      styleEl.id = STYLE_ELEMENT_ID;
+      const parent = doc.head ?? doc.documentElement;
+      if (parent) {
+        parent.appendChild(styleEl);
+      }
     }
-    return;
+    if (styleEl.textContent !== css) {
+      styleEl.textContent = css;
+    }
   }
 
-  const selectors = getCosmeticSelectorsForHost(hostname);
-  injectCosmeticStyle(selectors);
-
-  const runInitialCount = (): void => {
-    if (!isCurrentlyActive) {
+  function emitCount(count: number): void {
+    if (count === lastReportedCount) {
       return;
     }
+    lastReportedCount = count;
+    reportCount(count);
+  }
+
+  function scheduleCountUpdate(selectors: readonly string[]): void {
+    if (!isCurrentlyActive || countTimer !== null) {
+      return;
+    }
+    countTimer = setTimeout(() => {
+      countTimer = null;
+      if (!isCurrentlyActive) {
+        return;
+      }
+      emitCount(countMatchingElements(doc, selectors));
+    }, 250);
+  }
+
+  function stopObserver(): void {
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    if (countTimer !== null) {
+      clearTimeout(countTimer);
+      countTimer = null;
+    }
+  }
+
+  function startObserver(selectors: readonly string[]): void {
+    if (observer || !doc.documentElement || typeof MutationObserver === 'undefined') {
+      return;
+    }
+    observer = new MutationObserver(() => {
+      scheduleCountUpdate(selectors);
+    });
+    observer.observe(doc.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+  }
+
+  function applyState(enabled: boolean, allowlist: readonly string[]): void {
+    const hostname = extractHostname(getHref());
+    const shouldHide = enabled && !isHostAllowlisted(hostname, allowlist);
+    isCurrentlyActive = shouldHide;
+
+    if (!shouldHide) {
+      stopObserver();
+      removeCosmeticStyle();
+      if (lastReportedCount > 0) {
+        emitCount(0);
+      }
+      return;
+    }
+
+    const selectors = getCosmeticSelectorsForHost(hostname);
     injectCosmeticStyle(selectors);
-    reportCosmeticCount(countMatchingElements(selectors));
-    startObserver(selectors);
-  };
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', runInitialCount, { once: true });
-  } else {
-    runInitialCount();
+    const runInitialCount = (): void => {
+      if (!isCurrentlyActive) {
+        return;
+      }
+      if (!doc.getElementById(STYLE_ELEMENT_ID)) {
+        injectCosmeticStyle(selectors);
+      }
+      emitCount(countMatchingElements(doc, selectors));
+      startObserver(selectors);
+    };
+
+    if (doc.readyState === 'loading') {
+      doc.addEventListener('DOMContentLoaded', runInitialCount, { once: true });
+    } else {
+      runInitialCount();
+    }
   }
+
+  return {
+    applyState,
+    stopObserver,
+  };
 }
 
-chrome.runtime.onMessage.addListener((message: RuntimeMessage) => {
-  if (message?.type === 'APPLY_CONTENT_STATE') {
-    applyContentState(message.enabled, message.allowlist);
-  }
-});
+if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage && chrome.storage?.sync) {
+  const controller = createCosmeticController(
+    document,
+    () => window.location.href,
+    (count) => {
+      const msg: RuntimeMessage = { type: 'REPORT_COSMETIC_COUNT', count };
+      try {
+        void chrome.runtime.sendMessage(msg).catch(() => undefined);
+      } catch {
+        // Ignore when extension context is invalidated.
+      }
+    },
+  );
 
-void getSettings()
-  .then((settings) => {
-    applyContentState(settings.enabled, settings.allowlist);
-  })
-  .catch(() => undefined);
+  chrome.runtime.onMessage.addListener((message: RuntimeMessage) => {
+    if (message?.type === 'APPLY_CONTENT_STATE') {
+      controller.applyState(message.enabled, message.allowlist);
+    }
+  });
+
+  void getSettings()
+    .then((settings) => {
+      controller.applyState(settings.enabled, settings.allowlist);
+    })
+    .catch(() => undefined);
+}

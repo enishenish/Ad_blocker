@@ -48,10 +48,11 @@ adblocker/
 # 1. 依存パッケージのインストール（devDependencies のみ）
 npm install
 
-# 2. 型チェック・テスト・ビルド
-npm run typecheck
-npm test
-npm run build
+# 2. 型チェック・ビルド・ユニット/DOM/成果物テストを一括実行
+npm run check
+
+# 3. 実 Chromium での E2E テスト（初回のみ npx playwright install chromium が必要）
+npm run test:e2e
 ```
 
 ビルドが成功すると `dist/` ディレクトリに拡張機能一式が出力されます。

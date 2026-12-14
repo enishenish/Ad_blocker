@@ -10,6 +10,34 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.resolve(rootDir, 'dist');
 
+async function buildSingleEntry({ entry, format, fileName, globalName }) {
+  await build({
+    configFile: false,
+    publicDir: false,
+    root: rootDir,
+    build: {
+      outDir: distDir,
+      emptyOutDir: false,
+      target: 'es2022',
+      lib: {
+        entry: path.resolve(rootDir, entry),
+        formats: [format],
+        ...(globalName ? { name: globalName } : {}),
+        fileName: () => fileName,
+      },
+      ...(format === 'es'
+        ? {
+            rollupOptions: {
+              output: {
+                codeSplitting: false,
+              },
+            },
+          }
+        : {}),
+    },
+  });
+}
+
 async function main() {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(distDir, { recursive: true });
@@ -28,48 +56,18 @@ async function main() {
   });
 
   // 2. Background Service Worker build (self-contained ESM)
-  await build({
-    configFile: false,
-    publicDir: false,
-    root: rootDir,
-    build: {
-      outDir: distDir,
-      emptyOutDir: false,
-      target: 'es2022',
-      lib: {
-        entry: path.resolve(rootDir, 'src/background/index.ts'),
-        formats: ['es'],
-        fileName: () => 'background.js',
-      },
-      rollupOptions: {
-        output: {
-          inlineDynamicImports: true,
-        },
-      },
-    },
+  await buildSingleEntry({
+    entry: 'src/background/index.ts',
+    format: 'es',
+    fileName: 'background.js',
   });
 
   // 3. Content Script build (single IIFE bundle with zero ES module imports)
-  await build({
-    configFile: false,
-    publicDir: false,
-    root: rootDir,
-    build: {
-      outDir: distDir,
-      emptyOutDir: false,
-      target: 'es2022',
-      lib: {
-        entry: path.resolve(rootDir, 'src/content/index.ts'),
-        formats: ['iife'],
-        name: 'SimpleAdBlockerContent',
-        fileName: () => 'content.js',
-      },
-      rollupOptions: {
-        output: {
-          inlineDynamicImports: true,
-        },
-      },
-    },
+  await buildSingleEntry({
+    entry: 'src/content/index.ts',
+    format: 'iife',
+    fileName: 'content.js',
+    globalName: 'SimpleAdBlockerContent',
   });
 
   // 4. Copy manifest.json

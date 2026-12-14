@@ -1,16 +1,12 @@
+const DNS_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
 /**
  * Returns true if the URL uses http: or https: and is eligible for ad blocking.
  */
 export function isSupportedPageUrl(url: string | undefined | null): boolean {
-  if (!url) {
-    return false;
-  }
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return extractHostname(url) !== null;
 }
 
 /**
@@ -46,13 +42,36 @@ export function normalizeDomain(domain: string): string {
 }
 
 /**
- * Normalizes, deduplicates, and sorts an allowlist of domains.
+ * Validates whether a domain string is a safe hostname, localhost, or IPv4 address.
+ */
+export function isValidDomain(domain: string): boolean {
+  const normalized = normalizeDomain(domain);
+  if (!normalized || normalized.length > 253) {
+    return false;
+  }
+  if (/[\s/\\?#[\]@!$&'()*+,;=]/.test(normalized)) {
+    return false;
+  }
+
+  const ipv4Match = IPV4_RE.exec(normalized);
+  if (ipv4Match) {
+    return ipv4Match.slice(1).every((octet) => {
+      const num = Number(octet);
+      return num >= 0 && num <= 255;
+    });
+  }
+
+  return DNS_HOSTNAME_RE.test(normalized);
+}
+
+/**
+ * Normalizes, validates, deduplicates, and sorts an allowlist of domains.
  */
 export function normalizeAllowlist(allowlist: readonly string[]): string[] {
   const unique = new Set<string>();
   for (const entry of allowlist) {
     const normalized = normalizeDomain(entry);
-    if (normalized) {
+    if (normalized && isValidDomain(normalized)) {
       unique.add(normalized);
     }
   }
@@ -86,4 +105,21 @@ export function isHostAllowlisted(
     }
   }
   return false;
+}
+
+/**
+ * Removes all allowlist entries that match the given hostname
+ * (both exact matches and parent domain matches for subdomains).
+ */
+export function removeMatchingAllowlistEntries(
+  allowlist: readonly string[],
+  hostname: string,
+): string[] {
+  const normalizedHost = normalizeDomain(hostname);
+  if (!normalizedHost) {
+    return normalizeAllowlist(allowlist);
+  }
+  return normalizeAllowlist(allowlist).filter(
+    (entry) => !isHostAllowlisted(normalizedHost, [entry]),
+  );
 }
