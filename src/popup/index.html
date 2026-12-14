@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Simple AdBlocker</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="header" id="header-bar">
+        <div class="brand">
+          <span class="shield-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+              <path
+                d="M12 2.5L4.5 5.6V11.8C4.5 16.7 7.7 21.1 12 22.5C16.3 21.1 19.5 16.7 19.5 11.8V5.6L12 2.5Z"
+                fill="currentColor"
+              />
+              <path
+                d="M9.2 12.2L11.2 14.2L15.2 9.8"
+                stroke="#ffffff"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+          <div>
+            <h1 class="title">Simple AdBlocker</h1>
+            <span class="status-badge" id="status-badge">読み込み中...</span>
+          </div>
+        </div>
+        <label class="switch" aria-label="広告ブロックの全体ON/OFF">
+          <input type="checkbox" id="global-toggle" />
+          <span class="slider"></span>
+        </label>
+      </header>
+
+      <section class="card site-card">
+        <div class="site-row">
+          <div class="site-info">
+            <span class="card-label">現在のサイト</span>
+            <strong class="site-domain" id="current-domain">-</strong>
+          </div>
+          <label class="switch small" aria-label="このサイトで広告を許可">
+            <input type="checkbox" id="allowlist-toggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <p class="site-hint" id="site-hint">このサイトで広告を許可</p>
+        <div class="reload-banner hidden" id="reload-banner">
+          <span>通信設定を反映するには再読み込みしてください</span>
+          <button type="button" class="btn btn-primary" id="reload-btn">再読み込み</button>
+        </div>
+      </section>
+
+      <section class="stats-grid">
+        <article class="card stat-card">
+          <span class="card-label">このページ</span>
+          <strong class="stat-value" id="page-blocked-total">0</strong>
+          <span class="stat-sub" id="page-blocked-breakdown">通信 0 / 非表示 0</span>
+        </article>
+        <article class="card stat-card">
+          <div class="stat-header">
+            <span class="card-label">累計ブロック</span>
+            <button type="button" class="btn-link" id="reset-total-btn">リセット</button>
+          </div>
+          <strong class="stat-value" id="total-blocked-count">0</strong>
+          <span class="stat-sub">全サイトの合計</span>
+        </article>
+      </section>
+
+      <section class="card allowlist-card">
+        <div class="allowlist-header">
+          <span class="card-label">許可サイト</span>
+          <span class="count-pill" id="allowlist-count">0</span>
+        </div>
+        <ul class="allowlist-items" id="allowlist-items"></ul>
+        <p class="empty-message" id="allowlist-empty">許可サイトはありません</p>
+      </section>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

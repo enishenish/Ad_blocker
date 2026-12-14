@@ -1,0 +1,109 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'vite';
+import { generateIcons } from './generateIcons.mjs';
+import { buildDnrRules, validateDnrRules } from '../src/rules/networkDomains.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, '..');
+const distDir = path.resolve(rootDir, 'dist');
+
+async function main() {
+  fs.rmSync(distDir, { recursive: true, force: true });
+  fs.mkdirSync(distDir, { recursive: true });
+
+  // 1. Popup UI build (standard HTML/TS/CSS bundle)
+  await build({
+    configFile: false,
+    publicDir: false,
+    root: path.resolve(rootDir, 'src/popup'),
+    base: './',
+    build: {
+      outDir: path.resolve(distDir, 'popup'),
+      emptyOutDir: true,
+      target: 'es2022',
+    },
+  });
+
+  // 2. Background Service Worker build (self-contained ESM)
+  await build({
+    configFile: false,
+    publicDir: false,
+    root: rootDir,
+    build: {
+      outDir: distDir,
+      emptyOutDir: false,
+      target: 'es2022',
+      lib: {
+        entry: path.resolve(rootDir, 'src/background/index.ts'),
+        formats: ['es'],
+        fileName: () => 'background.js',
+      },
+      rollupOptions: {
+        output: {
+          inlineDynamicImports: true,
+        },
+      },
+    },
+  });
+
+  // 3. Content Script build (single IIFE bundle with zero ES module imports)
+  await build({
+    configFile: false,
+    publicDir: false,
+    root: rootDir,
+    build: {
+      outDir: distDir,
+      emptyOutDir: false,
+      target: 'es2022',
+      lib: {
+        entry: path.resolve(rootDir, 'src/content/index.ts'),
+        formats: ['iife'],
+        name: 'SimpleAdBlockerContent',
+        fileName: () => 'content.js',
+      },
+      rollupOptions: {
+        output: {
+          inlineDynamicImports: true,
+        },
+      },
+    },
+  });
+
+  // 4. Copy manifest.json
+  fs.copyFileSync(
+    path.resolve(rootDir, 'public/manifest.json'),
+    path.resolve(distDir, 'manifest.json'),
+  );
+
+  // 5. Generate & validate DNR rules JSON
+  const rules = buildDnrRules();
+  validateDnrRules(rules);
+  const rulesOutDir = path.resolve(distDir, 'rules');
+  fs.mkdirSync(rulesOutDir, { recursive: true });
+  const rulesPath = path.resolve(rulesOutDir, 'ad_rules.json');
+  fs.writeFileSync(rulesPath, `${JSON.stringify(rules, null, 2)}\n`, 'utf8');
+
+  // 6. Generate PNG icons
+  generateIcons(path.resolve(distDir, 'icons'));
+
+  // 7. Post-build verification
+  const contentJs = fs.readFileSync(path.resolve(distDir, 'content.js'), 'utf8');
+  if (/^\s*import\s/m.test(contentJs) || /\bimport\s+[\w*{]/.test(contentJs)) {
+    throw new Error('Build invariant violated: dist/content.js contains ES module import statements.');
+  }
+
+  const parsedRules = JSON.parse(fs.readFileSync(rulesPath, 'utf8'));
+  if (!Array.isArray(parsedRules) || parsedRules.length === 0) {
+    throw new Error('Build invariant violated: dist/rules/ad_rules.json is not a valid non-empty array.');
+  }
+
+  console.log(`Built Simple AdBlocker successfully (${parsedRules.length} DNR rules) -> ${distDir}`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

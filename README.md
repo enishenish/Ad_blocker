@@ -1,10 +1,7 @@
 # Simple AdBlocker
 
 Chrome Manifest V3 準拠の軽量・実用的な広告ブロッカー拡張機能です。  
-TypeScript + Vite + Vitest を用いて構築し、ランタイム依存ライブラリを持たないシンプルな構成を目指しています。
-
-> [!NOTE]
-> 現在このリポジトリは設計・計画ドキュメントを整備した初期状態です。実際のソースコード実装は [実装計画](./docs/implementation-plan.md) に沿って順次進めます。
+TypeScript + Vite + Vitest を用いて構築し、ランタイム依存ライブラリを持たないシンプルな構成です。
 
 ## 主な機能
 
