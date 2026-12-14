@@ -70,10 +70,19 @@ async function main() {
     globalName: 'SimpleAdBlockerContent',
   });
 
-  // 4. Copy manifest.json
-  fs.copyFileSync(
-    path.resolve(rootDir, 'public/manifest.json'),
+  // 4. Sync version from package.json into dist/manifest.json
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8'));
+  if (typeof pkg.version !== 'string' || !/^\d+(\.\d+){0,3}$/.test(pkg.version)) {
+    throw new Error(`Invalid Chrome extension version in package.json: ${String(pkg.version)}`);
+  }
+  const manifest = JSON.parse(
+    fs.readFileSync(path.resolve(rootDir, 'public/manifest.json'), 'utf8'),
+  );
+  manifest.version = pkg.version;
+  fs.writeFileSync(
     path.resolve(distDir, 'manifest.json'),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    'utf8',
   );
 
   // 5. Generate & validate DNR rules JSON
@@ -98,7 +107,9 @@ async function main() {
     throw new Error('Build invariant violated: dist/rules/ad_rules.json is not a valid non-empty array.');
   }
 
-  console.log(`Built Simple AdBlocker successfully (${parsedRules.length} DNR rules) -> ${distDir}`);
+  console.log(
+    `Built Simple AdBlocker v${pkg.version} successfully (${parsedRules.length} DNR rules) -> ${distDir}`,
+  );
 }
 
 main().catch((err) => {

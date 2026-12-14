@@ -64,6 +64,7 @@ npm run test:e2e
 ## ドキュメント
 
 - [AGENTS.md](./AGENTS.md) — 設計上の不変条件・コーディング規約・完了条件
+- [docs/technical-overview.md](./docs/technical-overview.md) — 技術全体像（アーキテクチャ・ビルド・DNR/コスメティック・セキュリティ・4層テスト詳細解説）
 - [docs/architecture.md](./docs/architecture.md) — アーキテクチャ詳細設計
 - [docs/filtering-policy.md](./docs/filtering-policy.md) — フィルタリング方針とルール定義基準
 - [docs/implementation-plan.md](./docs/implementation-plan.md) — 実装計画と検証チェックリスト

@@ -11,13 +11,18 @@ describe('dist build artifacts', () => {
     const manifestPath = path.join(distDir, 'manifest.json');
     expect(fs.existsSync(manifestPath)).toBe(true);
 
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      version: string;
+    };
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      version: string;
       icons: Record<string, string>;
       background: { service_worker: string };
       content_scripts: Array<{ js: string[] }>;
       action: { default_popup: string };
       declarative_net_request: { rule_resources: Array<{ path: string }> };
     };
+    expect(manifest.version).toBe(pkg.version);
 
     const requiredFiles = [
       manifest.background.service_worker,
