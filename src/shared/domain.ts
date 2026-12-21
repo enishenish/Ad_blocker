@@ -125,7 +125,8 @@ export function removeMatchingAllowlistEntries(
 }
 
 /**
- * Strips query parameters and hash fragments from a blocked request URL for privacy-safe display.
+ * Strips credentials, query parameters, hash fragments, and control characters
+ * from a blocked request URL for privacy-safe display.
  */
 export function sanitizeBlockedUrl(rawUrl: string | undefined | null): {
   host: string;
@@ -134,19 +135,29 @@ export function sanitizeBlockedUrl(rawUrl: string | undefined | null): {
   if (!rawUrl) {
     return { host: '', displayUrl: '' };
   }
+  const cleaned = rawUrl.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!cleaned) {
+    return { host: '', displayUrl: '' };
+  }
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    const parsed = new URL(cleaned);
+    if (
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'ws:' ||
+      parsed.protocol === 'wss:'
+    ) {
       return {
         host: normalizeDomain(parsed.hostname),
-        displayUrl: `${parsed.origin}${parsed.pathname}`,
+        displayUrl: `${parsed.protocol}//${parsed.host}${parsed.pathname}`,
       };
     }
+    return { host: '', displayUrl: parsed.protocol };
   } catch {
-    // Fall through to trimmed raw string fallback.
+    // Fall through to redacted string fallback.
   }
   return {
     host: '',
-    displayUrl: rawUrl.trim().slice(0, 120),
+    displayUrl: cleaned.replace(/[?#].*$/, '').trim().slice(0, 120),
   };
 }

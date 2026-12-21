@@ -96,4 +96,98 @@ describe('popup UI', () => {
     });
     expect(document.getElementById('reload-banner')?.classList.contains('hidden')).toBe(false);
   });
+
+  it('escapes untrusted strings against XSS and renders fallback/unsupported states', async () => {
+    loadPopupBody();
+    const xssPayload = '<img src=x onerror=alert(1)><script>alert(1)</script>';
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn(async () =>
+          createState({
+            allowlist: [xssPayload],
+            currentTab: {
+              tabId: 7,
+              url: 'https://example.com/',
+              hostname: xssPayload,
+              supported: true,
+              allowlisted: false,
+              networkBlocked: 2,
+              cosmeticHidden: 0,
+              detailedLoggingAvailable: false,
+              topBlockedDomains: [],
+              topCosmeticSelectors: [{ selector: xssPayload, count: 1 }],
+            },
+          }),
+        ),
+        getURL: (p: string) => `chrome-extension://ext-id-123/${p}`,
+      },
+      tabs: { reload: vi.fn(async () => undefined), create: vi.fn(async () => undefined) },
+    });
+
+    await initPopup(document, '?tabId=7');
+
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+    expect(document.querySelectorAll('script')).toHaveLength(0);
+    expect(document.getElementById('current-domain')?.textContent).toBe(xssPayload);
+    expect(document.getElementById('allowlist-items')?.textContent).toContain(xssPayload);
+
+    // Fallback text when detailed logging is unavailable and no preview items exist
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn(async () =>
+          createState({
+            currentTab: {
+              tabId: 7,
+              url: 'https://example.com/',
+              hostname: 'example.com',
+              supported: true,
+              allowlisted: false,
+              networkBlocked: 3,
+              cosmeticHidden: 0,
+              detailedLoggingAvailable: false,
+              topBlockedDomains: [],
+              topCosmeticSelectors: [],
+            },
+          }),
+        ),
+        getURL: (p: string) => `chrome-extension://ext-id-123/${p}`,
+      },
+      tabs: { reload: vi.fn(async () => undefined), create: vi.fn(async () => undefined) },
+    });
+
+    loadPopupBody();
+    await initPopup(document, '?tabId=7');
+    expect(document.getElementById('blocked-preview-empty')?.textContent).toContain(
+      '詳細ログの取得が制限されています',
+    );
+
+    // Unsupported page state
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn(async () =>
+          createState({
+            currentTab: {
+              tabId: null,
+              url: 'chrome://extensions/',
+              hostname: null,
+              supported: false,
+              allowlisted: false,
+              networkBlocked: 0,
+              cosmeticHidden: 0,
+              detailedLoggingAvailable: true,
+              topBlockedDomains: [],
+              topCosmeticSelectors: [],
+            },
+          }),
+        ),
+        getURL: (p: string) => `chrome-extension://ext-id-123/${p}`,
+      },
+      tabs: { reload: vi.fn(async () => undefined), create: vi.fn(async () => undefined) },
+    });
+
+    loadPopupBody();
+    await initPopup(document);
+    expect(document.getElementById('blocked-preview-empty')?.textContent).toBe('対象外のページです');
+  });
 });

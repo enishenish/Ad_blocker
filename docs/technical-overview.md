@@ -47,7 +47,7 @@ flowchart LR
 | マニフェスト | [manifest.json](../public/manifest.json) | MV3 権限、`ad_rules` ルールセット、Service Worker / Content Script / Popup 定義 |
 | ビルド基盤 | [build.mjs](../scripts/build.mjs) | Vite 8 による 4 ターゲットビルド、DNR ルール JSON 生成・検証、不変条件チェック |
 | アイコン生成 | [generateIcons.mjs](../scripts/generateIcons.mjs) | Node 標準 `zlib` のみを用いた 16 / 48 / 128px RGBA PNG アイコン生成 |
-| 共有型・ドメイン | [types.ts](../src/shared/types.ts), [domain.ts](../src/shared/domain.ts) | 設定/統計/遮断ログ/方向別メッセージ型、URL 解析・クエリ除外、ドメイン正規化・妥当性検証・許可判定 |
+| 共有型・ドメイン | [types.ts](../src/shared/types.ts), [domain.ts](../src/shared/domain.ts), [ui.ts](../src/shared/ui.ts) | 設定/統計/遮断ログ/方向別メッセージ型、URL 解析・認証/クエリ除外、ドメイン正規化・妥当性検証・許可判定、Popup/Logs 共通 UI ヘルパー |
 | ストレージ | [storage.ts](../src/shared/storage.ts) | `sync` / `local` / `session` ストレージの型安全ラッパー |
 | フィルタルール | [networkDomains.ts](../src/rules/networkDomains.ts), [cosmeticSelectors.ts](../src/rules/cosmeticSelectors.ts) | 106 件のネットワークブロックルール生成・検証・メタデータ参照、汎用＆サイト別コスメティックセレクタ |
 | バックグラウンド | [index.ts](../src/background/index.ts), [controller.ts](../src/background/controller.ts), [dnrManager.ts](../src/background/dnrManager.ts) | Chrome イベント結線、認可/検証/キュー付き状態管理、遮断ログ記録、DNR 静的＆動的ルール同期 |
@@ -228,11 +228,11 @@ sequenceDiagram
 
 | 層 | 実行コマンド | テスト対象・ファイル | 検証内容 |
 | --- | --- | --- | --- |
-| 第 1 層（ユニット） | `npm test` | [domain.test.ts](../tests/domain.test.ts), [dnrManager.test.ts](../tests/dnrManager.test.ts), [background.test.ts](../tests/background.test.ts) | ドメイン正規化/検証、URL クエリ除外、DNR 同期、送信元認可、入力検証、並列カウント直列化、遮断ログ上限・フォールバック |
+| 第 1 層（ユニット） | `npm test` | [domain.test.ts](../tests/domain.test.ts), [storage.test.ts](../tests/storage.test.ts), [dnrManager.test.ts](../tests/dnrManager.test.ts), [background.test.ts](../tests/background.test.ts) | ドメイン正規化/検証、URL 認証情報/クエリ除外、旧 `TabStats` 互換正規化、DNR 同期、送信元認可（偽装オリジン・サブフレーム含む）、入力検証、並列カウント直列化、遮断ログ上限・フォールバック |
 | 第 1 層（誤検知・ルール） | `npm test` | [rules.test.ts](../tests/rules.test.ts) | DNR ルール整合性、ルールメタデータ参照、主要正常サイト（`yimg.jp`, `google.com`, `yahoo.co.jp`, `github.com` 等）の非誤爆回帰 |
-| 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.ts](../tests/popup.test.ts), [logs.test.ts](../tests/logs.test.ts) | `happy-dom` 上での CSS 注入/解除、セレクタ別計測、Popup UI 操作・プレビュー・ログページ表示/フィルタ/タブ切替 |
-| 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイルおよび `dist/logs/index.html` 実在、PNG マジックバイト、`content.js` の `import` ゼロ、`ad_rules.json` 検証 |
-| 第 2 層（ローカル一括） | `npm run check` | `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（8 テストファイル・26 テスト） |
+| 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.ts](../tests/popup.test.ts), [logs.test.ts](../tests/logs.test.ts) | `happy-dom` 上での CSS 注入/解除、セレクタ別計測、Popup UI / ログページ表示・フィルタ・タブ切替・XSS 耐性・フォールバック/エラー状態 |
+| 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイルおよび `dist/logs/index.html` 実在、`web_accessible_resources` 非公開、PNG マジックバイト、`content.js` の `import` ゼロ、`ad_rules.json` 検証 |
+| 第 2 層（ローカル一括） | `npm run check` | `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（9 テストファイル・31 テスト） |
 | 第 3 層（CI） | GitHub Actions | [ci.yml](../.github/workflows/ci.yml) | `main` への push / PR ごとに `npm run check` と E2E を自動実行 |
 | 第 4 層（実ブラウザ E2E） | `npm run test:e2e` | [extension.spec.ts](../tests/e2e/extension.spec.ts) | 実 Chromium に `dist/` を読み込み、ローカル HTTP サーバ上で `ERR_BLOCKED_BY_CLIENT`、広告枠非表示、Popup 操作連動、遮断ログ詳細表示/クエリ除外/フィルタを自動検証 |
 

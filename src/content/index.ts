@@ -36,14 +36,17 @@ export function collectCosmeticMatches(
     return { count: 0, details: [] };
   }
 
-  const count = countMatchingElements(doc, selectors);
+  const uniqueElements = new Set<Element>();
   const details: CosmeticBlockDetail[] = [];
 
   for (const selector of selectors) {
     try {
-      const matched = doc.querySelectorAll(selector).length;
-      if (matched > 0) {
-        details.push({ selector, count: matched });
+      const nodes = doc.querySelectorAll(selector);
+      if (nodes.length > 0) {
+        for (const node of nodes) {
+          uniqueElements.add(node);
+        }
+        details.push({ selector, count: nodes.length });
       }
     } catch {
       // Ignore invalid selector in detail collection.
@@ -53,7 +56,7 @@ export function collectCosmeticMatches(
   details.sort((a, b) => b.count - a.count || a.selector.localeCompare(b.selector));
 
   return {
-    count,
+    count: uniqueElements.size,
     details: details.slice(0, MAX_COSMETIC_DETAILS_PER_TAB),
   };
 }

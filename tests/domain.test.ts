@@ -76,18 +76,34 @@ describe('domain utilities', () => {
     ]);
   });
 
-  it('sanitizes blocked request URLs by stripping query strings and hash fragments', () => {
+  it('sanitizes blocked request URLs by stripping credentials, query strings, hashes, and control chars', () => {
     expect(
       sanitizeBlockedUrl('https://WWW.DoubleClick.Net/pagead/view?token=secret&id=123#frag'),
     ).toEqual({
       host: 'doubleclick.net',
       displayUrl: 'https://www.doubleclick.net/pagead/view',
     });
-    expect(sanitizeBlockedUrl('http://ads.example.jp/banner.js?foo=bar')).toEqual({
-      host: 'ads.example.jp',
-      displayUrl: 'http://ads.example.jp/banner.js',
+    expect(
+      sanitizeBlockedUrl('https://user:pass@doubleclick.net/ad.js?secret=1'),
+    ).toEqual({
+      host: 'doubleclick.net',
+      displayUrl: 'https://doubleclick.net/ad.js',
     });
-    expect(sanitizeBlockedUrl('not a valid url')).toEqual({
+    expect(
+      sanitizeBlockedUrl('ws://tracker.example/socket?token=abc#frag'),
+    ).toEqual({
+      host: 'tracker.example',
+      displayUrl: 'ws://tracker.example/socket',
+    });
+    expect(sanitizeBlockedUrl('javascript:alert(1)?x=1')).toEqual({
+      host: '',
+      displayUrl: 'javascript:',
+    });
+    expect(sanitizeBlockedUrl('data:text/html,secret')).toEqual({
+      host: '',
+      displayUrl: 'data:',
+    });
+    expect(sanitizeBlockedUrl('not a valid url\n?secret=1#frag')).toEqual({
       host: '',
       displayUrl: 'not a valid url',
     });

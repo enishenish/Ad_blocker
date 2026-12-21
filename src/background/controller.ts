@@ -92,15 +92,18 @@ function summarizeTopBlockedDomains(
     .slice(0, limit);
 }
 
+const MAX_COSMETIC_DETAILS_INPUT = 200;
+
 function parseCosmeticDetails(raw: unknown): CosmeticBlockDetail[] | null {
   if (raw === undefined) {
     return [];
   }
-  if (!Array.isArray(raw)) {
+  if (!Array.isArray(raw) || raw.length > MAX_COSMETIC_DETAILS_INPUT) {
     return null;
   }
 
   const sanitized: CosmeticBlockDetail[] = [];
+  const seenSelectors = new Set<string>();
   for (const item of raw) {
     if (!item || typeof item !== 'object') {
       return null;
@@ -113,6 +116,10 @@ function parseCosmeticDetails(raw: unknown): CosmeticBlockDetail[] | null {
     ) {
       return null;
     }
+    const trimmedSelector = candidate.selector.trim();
+    if (seenSelectors.has(trimmedSelector)) {
+      return null;
+    }
     if (
       typeof candidate.count !== 'number' ||
       !Number.isFinite(candidate.count) ||
@@ -121,8 +128,9 @@ function parseCosmeticDetails(raw: unknown): CosmeticBlockDetail[] | null {
     ) {
       return null;
     }
+    seenSelectors.add(trimmedSelector);
     sanitized.push({
-      selector: candidate.selector.trim(),
+      selector: trimmedSelector,
       count: candidate.count,
     });
   }
@@ -136,9 +144,9 @@ export function createBackgroundController(deps: BackgroundDeps) {
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushPromise: Promise<void> = Promise.resolve();
   let logSeq = 0;
-  const tabQueues = new Map<number, Promise<void>>();
+  const tabQueues = new Map<number, Promise<unknown>>();
 
-  function enqueueTabUpdate(tabId: number, task: () => Promise<void>): Promise<void> {
+  function enqueueTabUpdate<T>(tabId: number, task: () => Promise<T>): Promise<T> {
     const previous = tabQueues.get(tabId) ?? Promise.resolve();
     const next = previous.then(task, task).finally(() => {
       if (tabQueues.get(tabId) === next) {
@@ -363,6 +371,34 @@ export function createBackgroundController(deps: BackgroundDeps) {
     return stats;
   }
 
+  async function resolveTabSnapshot(
+    targetTab: chrome.tabs.Tab | null,
+    settings: BlockerSettings,
+  ): Promise<{
+    tabId: number | null;
+    url: string;
+    supported: boolean;
+    hostname: string | null;
+    allowlisted: boolean;
+    stats: TabStats | null;
+  }> {
+    const tabId = targetTab?.id ?? null;
+    const url = targetTab?.url ?? '';
+    const supported = isSupportedPageUrl(url);
+    const hostname = extractHostname(url);
+    const allowlisted = isHostAllowlisted(hostname, settings.allowlist);
+
+    let stats: TabStats | null = null;
+    if (tabId !== null && supported) {
+      stats = await enqueueTabUpdate(tabId, async () => {
+        const current = await getOrCreateTabStats(tabId, url);
+        return syncMatchedRulesFallback(tabId, current);
+      });
+    }
+
+    return { tabId, url, supported, hostname, allowlisted, stats };
+  }
+
   async function buildPopupState(requestedTabId?: number): Promise<PopupState> {
     await flushPendingTotalCount();
 
@@ -379,41 +415,24 @@ export function createBackgroundController(deps: BackgroundDeps) {
       targetTab = active ?? null;
     }
 
-    const tabId = targetTab?.id ?? null;
-    const url = targetTab?.url ?? '';
-    const supported = isSupportedPageUrl(url);
-    const hostname = extractHostname(url);
-    const allowlisted = isHostAllowlisted(hostname, settings.allowlist);
-
-    let networkBlocked = 0;
-    let cosmeticHidden = 0;
-    let topBlockedDomains: BlockedDomainSummary[] = [];
-    let topCosmeticSelectors: CosmeticBlockDetail[] = [];
-
-    if (tabId !== null && supported) {
-      let stats = await getOrCreateTabStats(tabId, url);
-      stats = await syncMatchedRulesFallback(tabId, stats);
-      networkBlocked = stats.networkBlocked;
-      cosmeticHidden = stats.cosmeticHidden;
-      topBlockedDomains = summarizeTopBlockedDomains(stats.networkLogs, 4);
-      topCosmeticSelectors = stats.cosmeticDetails.slice(0, 3);
-    }
+    const snapshot = await resolveTabSnapshot(targetTab, settings);
+    const stats = snapshot.stats;
 
     return {
       enabled: settings.enabled,
       allowlist: settings.allowlist,
       totalBlockedCount,
       currentTab: {
-        tabId,
-        url,
-        hostname,
-        supported,
-        allowlisted,
-        networkBlocked,
-        cosmeticHidden,
+        tabId: snapshot.tabId,
+        url: snapshot.url,
+        hostname: snapshot.hostname,
+        supported: snapshot.supported,
+        allowlisted: snapshot.allowlisted,
+        networkBlocked: stats?.networkBlocked ?? 0,
+        cosmeticHidden: stats?.cosmeticHidden ?? 0,
         detailedLoggingAvailable: deps.hasFeedbackListener(),
-        topBlockedDomains,
-        topCosmeticSelectors,
+        topBlockedDomains: stats ? summarizeTopBlockedDomains(stats.networkLogs, 4) : [],
+        topCosmeticSelectors: stats ? stats.cosmeticDetails.slice(0, 3) : [],
       },
     };
   }
@@ -453,38 +472,21 @@ export function createBackgroundController(deps: BackgroundDeps) {
         supportedTabs.find((tab) => tab.active) ?? supportedTabs[0] ?? null;
     }
 
-    const tabId = targetTab?.id ?? null;
-    const url = targetTab?.url ?? '';
-    const supported = isSupportedPageUrl(url);
-    const hostname = extractHostname(url);
-    const allowlisted = isHostAllowlisted(hostname, settings.allowlist);
-
-    let networkBlocked = 0;
-    let cosmeticHidden = 0;
-    let networkLogs: NetworkBlockLogEntry[] = [];
-    let cosmeticDetails: CosmeticBlockDetail[] = [];
-
-    if (tabId !== null && supported) {
-      let stats = await getOrCreateTabStats(tabId, url);
-      stats = await syncMatchedRulesFallback(tabId, stats);
-      networkBlocked = stats.networkBlocked;
-      cosmeticHidden = stats.cosmeticHidden;
-      networkLogs = stats.networkLogs;
-      cosmeticDetails = stats.cosmeticDetails;
-    }
+    const snapshot = await resolveTabSnapshot(targetTab, settings);
+    const stats = snapshot.stats;
 
     return {
       enabled: settings.enabled,
       detailedLoggingAvailable: deps.hasFeedbackListener(),
-      tabId,
-      url,
-      hostname,
-      supported,
-      allowlisted,
-      networkBlocked,
-      cosmeticHidden,
-      networkLogs,
-      cosmeticDetails,
+      tabId: snapshot.tabId,
+      url: snapshot.url,
+      hostname: snapshot.hostname,
+      supported: snapshot.supported,
+      allowlisted: snapshot.allowlisted,
+      networkBlocked: stats?.networkBlocked ?? 0,
+      cosmeticHidden: stats?.cosmeticHidden ?? 0,
+      networkLogs: stats?.networkLogs ?? [],
+      cosmeticDetails: stats?.cosmeticDetails ?? [],
       openTabs,
     };
   }
@@ -554,7 +556,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
 
   async function handleRuntimeMessage(
     message: unknown,
-    sender: Pick<chrome.runtime.MessageSender, 'id' | 'tab' | 'url'>,
+    sender: Pick<chrome.runtime.MessageSender, 'id' | 'tab' | 'url' | 'frameId'>,
   ): Promise<PopupState | TabBlockLogsState | { ok: true } | MessageErrorResponse> {
     if (sender.id !== deps.runtimeId) {
       return { error: 'UNAUTHORIZED_SENDER' };
@@ -570,6 +572,12 @@ export function createBackgroundController(deps: BackgroundDeps) {
       if (msg.type === 'REPORT_COSMETIC_COUNT') {
         const tabId = sender.tab?.id;
         if (typeof tabId !== 'number' || tabId < 0) {
+          return { error: 'FORBIDDEN_SENDER' };
+        }
+        if (sender.frameId !== undefined && sender.frameId !== 0) {
+          return { error: 'FORBIDDEN_SENDER' };
+        }
+        if (sender.tab?.url !== undefined && !isSupportedPageUrl(sender.tab.url)) {
           return { error: 'FORBIDDEN_SENDER' };
         }
         if (typeof msg.count !== 'number' || !Number.isFinite(msg.count)) {

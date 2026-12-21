@@ -148,4 +148,55 @@ describe('blocked logs detail page', () => {
     expect(document.getElementById('network-log-list')?.textContent).toContain('microad.jp');
     expect(document.querySelectorAll('#cosmetic-detail-list li')).toHaveLength(0);
   });
+
+  it('escapes untrusted strings against XSS, shows fallback notice, and handles errors', async () => {
+    loadLogsBody();
+    const xssPayload = '<img src=x onerror=alert(1)><script>alert(1)</script>';
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn(async () => ({
+          ...tab7State,
+          detailedLoggingAvailable: false,
+          hostname: xssPayload,
+          networkLogs: [
+            {
+              id: 'xss',
+              timestamp: 1700000000000,
+              ruleId: 1,
+              category: 'global_ad',
+              ruleLabel: xssPayload,
+              host: xssPayload,
+              displayUrl: xssPayload,
+              resourceType: 'script',
+              source: 'matched_rules',
+            },
+          ],
+          cosmeticDetails: [{ selector: xssPayload, count: 1 }],
+          openTabs: [
+            { tabId: 7, title: xssPayload, hostname: xssPayload, blockedTotal: 2 },
+          ],
+        })),
+      },
+    });
+
+    await initLogsPage(document, '?tabId=7');
+
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+    expect(document.querySelectorAll('script')).toHaveLength(0);
+    expect(document.getElementById('fallback-notice')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('network-log-list')?.textContent).toContain(xssPayload);
+    expect(document.getElementById('cosmetic-detail-list')?.textContent).toContain(xssPayload);
+
+    // Error state handling
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn(async () => ({ error: 'FORBIDDEN_SENDER' })),
+      },
+    });
+
+    loadLogsBody();
+    await initLogsPage(document, '?tabId=7');
+    expect(document.getElementById('log-status-badge')?.textContent).toBe('通信エラー');
+  });
 });

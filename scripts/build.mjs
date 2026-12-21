@@ -38,35 +38,27 @@ async function buildSingleEntry({ entry, format, fileName, globalName }) {
   });
 }
 
+async function buildHtmlPage({ srcSubDir, outSubDir }) {
+  await build({
+    configFile: false,
+    publicDir: false,
+    root: path.resolve(rootDir, srcSubDir),
+    base: './',
+    build: {
+      outDir: path.resolve(distDir, outSubDir),
+      emptyOutDir: true,
+      target: 'es2022',
+    },
+  });
+}
+
 async function main() {
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(distDir, { recursive: true });
 
-  // 1. Popup UI build (standard HTML/TS/CSS bundle)
-  await build({
-    configFile: false,
-    publicDir: false,
-    root: path.resolve(rootDir, 'src/popup'),
-    base: './',
-    build: {
-      outDir: path.resolve(distDir, 'popup'),
-      emptyOutDir: true,
-      target: 'es2022',
-    },
-  });
-
-  // 1b. Blocked-logs detail page build (standard HTML/TS/CSS bundle)
-  await build({
-    configFile: false,
-    publicDir: false,
-    root: path.resolve(rootDir, 'src/logs'),
-    base: './',
-    build: {
-      outDir: path.resolve(distDir, 'logs'),
-      emptyOutDir: true,
-      target: 'es2022',
-    },
-  });
+  // 1. Popup UI & blocked-logs detail page builds
+  await buildHtmlPage({ srcSubDir: 'src/popup', outSubDir: 'popup' });
+  await buildHtmlPage({ srcSubDir: 'src/logs', outSubDir: 'logs' });
 
   // 2. Background Service Worker build (self-contained ESM)
   await buildSingleEntry({

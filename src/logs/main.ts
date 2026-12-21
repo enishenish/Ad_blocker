@@ -1,4 +1,3 @@
-import type { DnrRuleCategory } from '../rules/networkDomains.js';
 import {
   CosmeticBlockDetail,
   MessageErrorResponse,
@@ -7,46 +6,19 @@ import {
   PopupToBackgroundMessage,
   TabBlockLogsState,
 } from '../shared/types.js';
+import {
+  CATEGORY_CLASS,
+  CATEGORY_LABELS,
+  getProtectionStatusLabel,
+  getRequestedTabId,
+  getRequiredElement,
+  isErrorResponse,
+} from '../shared/ui.js';
 
-const CATEGORY_LABELS: Readonly<Record<DnrRuleCategory, string>> = {
-  global_ad: '海外広告',
-  japan_ad: '日本広告',
-  tracker: 'トラッカー',
-  url_filter: 'URLフィルタ',
-};
+export { getRequestedTabId };
 
-const CATEGORY_CLASS: Readonly<Record<DnrRuleCategory, string>> = {
-  global_ad: '',
-  japan_ad: 'is-japan',
-  tracker: 'is-tracker',
-  url_filter: 'is-url',
-};
-
-function getElement<T extends HTMLElement>(doc: Document, id: string): T {
-  const el = doc.getElementById(id);
-  if (!el) {
-    throw new Error(`Missing logs page element: #${id}`);
-  }
-  return el as T;
-}
-
-export function getRequestedTabId(search: string): number | undefined {
-  const raw = new URLSearchParams(search).get('tabId');
-  if (!raw) {
-    return undefined;
-  }
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
-function isErrorResponse(value: unknown): value is MessageErrorResponse {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'error' in value &&
-    typeof (value as MessageErrorResponse).error === 'string'
-  );
-}
+const getElement = <T extends HTMLElement>(doc: Document, id: string): T =>
+  getRequiredElement<T>(doc, id, 'logs page');
 
 function formatTime(timestamp: number): string {
   const date = new Date(timestamp);
@@ -238,13 +210,7 @@ export function initLogsPage(doc: Document = document, search: string = window.l
 
     statusBadgeEl.classList.toggle('is-disabled', !state.enabled);
     statusBadgeEl.classList.toggle('is-allowlisted', state.enabled && state.allowlisted);
-    if (!state.enabled) {
-      statusBadgeEl.textContent = '停止中';
-    } else if (state.allowlisted) {
-      statusBadgeEl.textContent = 'このサイトを許可中';
-    } else {
-      statusBadgeEl.textContent = '保護中';
-    }
+    statusBadgeEl.textContent = getProtectionStatusLabel(state.enabled, state.allowlisted);
 
     const total = state.networkBlocked + state.cosmeticHidden;
     totalCountEl.textContent = total.toLocaleString('ja-JP');

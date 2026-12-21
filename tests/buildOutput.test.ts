@@ -21,8 +21,10 @@ describe('dist build artifacts', () => {
       content_scripts: Array<{ js: string[] }>;
       action: { default_popup: string };
       declarative_net_request: { rule_resources: Array<{ path: string }> };
+      web_accessible_resources?: unknown;
     };
     expect(manifest.version).toBe(pkg.version);
+    expect(manifest.web_accessible_resources).toBeUndefined();
 
     const requiredFiles = [
       manifest.background.service_worker,

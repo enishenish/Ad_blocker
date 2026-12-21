@@ -1,4 +1,3 @@
-import type { DnrRuleCategory } from '../rules/networkDomains.js';
 import { isHostAllowlisted } from '../shared/domain.js';
 import {
   BlockedDomainSummary,
@@ -7,46 +6,19 @@ import {
   PopupState,
   PopupToBackgroundMessage,
 } from '../shared/types.js';
+import {
+  CATEGORY_CLASS,
+  CATEGORY_LABELS,
+  getProtectionStatusLabel,
+  getRequestedTabId,
+  getRequiredElement,
+  isErrorResponse,
+} from '../shared/ui.js';
 
-const CATEGORY_LABELS: Readonly<Record<DnrRuleCategory, string>> = {
-  global_ad: '海外広告',
-  japan_ad: '日本広告',
-  tracker: 'トラッカー',
-  url_filter: 'URL',
-};
+export { getRequestedTabId };
 
-const CATEGORY_CLASS: Readonly<Record<DnrRuleCategory, string>> = {
-  global_ad: '',
-  japan_ad: 'is-japan',
-  tracker: 'is-tracker',
-  url_filter: 'is-url',
-};
-
-function getElement<T extends HTMLElement>(doc: Document, id: string): T {
-  const el = doc.getElementById(id);
-  if (!el) {
-    throw new Error(`Missing popup element: #${id}`);
-  }
-  return el as T;
-}
-
-export function getRequestedTabId(search: string): number | undefined {
-  const raw = new URLSearchParams(search).get('tabId');
-  if (!raw) {
-    return undefined;
-  }
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
-function isErrorResponse(value: unknown): value is MessageErrorResponse {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'error' in value &&
-    typeof (value as MessageErrorResponse).error === 'string'
-  );
-}
+const getElement = <T extends HTMLElement>(doc: Document, id: string): T =>
+  getRequiredElement<T>(doc, id, 'popup');
 
 export function initPopup(doc: Document = document, search: string = window.location.search) {
   const headerBar = getElement<HTMLElement>(doc, 'header-bar');
@@ -205,14 +177,7 @@ export function initPopup(doc: Document = document, search: string = window.loca
     globalToggle.checked = enabled;
     headerBar.classList.toggle('is-disabled', !enabled);
     headerBar.classList.toggle('is-allowlisted', enabled && currentTab.allowlisted);
-
-    if (!enabled) {
-      statusBadge.textContent = '停止中';
-    } else if (currentTab.allowlisted) {
-      statusBadge.textContent = 'このサイトを許可中';
-    } else {
-      statusBadge.textContent = '保護中';
-    }
+    statusBadge.textContent = getProtectionStatusLabel(enabled, currentTab.allowlisted);
 
     if (currentTab.supported && currentTab.hostname) {
       currentDomainEl.textContent = currentTab.hostname;

@@ -291,4 +291,92 @@ describe('background controller security and concurrency', () => {
     expect(logsState.networkLogs[0].source).toBe('matched_rules');
     expect(logsState.networkLogs[0].ruleLabel).toBe('doubleclick.net');
   });
+
+  it('rejects spoofed senders and invalid tabId payloads for GET_TAB_BLOCK_LOGS', async () => {
+    const { controller } = createHarness();
+
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+        { id: 'other-extension-id', url: 'chrome-extension://ext-id-123/logs/index.html' },
+      ),
+    ).toEqual({ error: 'UNAUTHORIZED_SENDER' });
+
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+        { id: 'ext-id-123', url: 'chrome-extension://ext-id-123.evil.com/logs/index.html' },
+      ),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
+
+    const extSender = {
+      id: 'ext-id-123',
+      url: 'chrome-extension://ext-id-123/logs/index.html',
+    };
+    for (const badTabId of [-1, 1.5, '1']) {
+      expect(
+        await controller.handleRuntimeMessage(
+          { type: 'GET_TAB_BLOCK_LOGS', tabId: badTabId },
+          extSender,
+        ),
+      ).toEqual({ error: 'INVALID_PAYLOAD' });
+    }
+  });
+
+  it('enforces sender and detail boundary checks for REPORT_COSMETIC_COUNT', async () => {
+    const { controller } = createHarness();
+
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'REPORT_COSMETIC_COUNT', count: 1 },
+        { id: 'ext-id-123' },
+      ),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
+
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'REPORT_COSMETIC_COUNT', count: 1 },
+        { id: 'ext-id-123', tab: { id: 1, url: 'chrome://extensions/' } as chrome.tabs.Tab },
+      ),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
+
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'REPORT_COSMETIC_COUNT', count: 1 },
+        {
+          id: 'ext-id-123',
+          frameId: 2,
+          tab: { id: 1, url: 'https://news.example.com/' } as chrome.tabs.Tab,
+        },
+      ),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
+
+    const validSender = {
+      id: 'ext-id-123',
+      frameId: 0,
+      tab: { id: 1, url: 'https://news.example.com/' } as chrome.tabs.Tab,
+    };
+
+    const invalidDetailsList: unknown[] = [
+      'not-an-array',
+      [{ selector: 'ins.adsbygoogle', count: 0 }],
+      [{ selector: 'ins.adsbygoogle', count: -1 }],
+      [{ selector: 'ins.adsbygoogle', count: 1.5 }],
+      [{ selector: 'a'.repeat(201), count: 1 }],
+      [
+        { selector: 'ins.adsbygoogle', count: 1 },
+        { selector: 'ins.adsbygoogle', count: 2 },
+      ],
+      Array.from({ length: 201 }, (_, i) => ({ selector: `.ad-${i}`, count: 1 })),
+    ];
+
+    for (const details of invalidDetailsList) {
+      expect(
+        await controller.handleRuntimeMessage(
+          { type: 'REPORT_COSMETIC_COUNT', count: 1, details },
+          validSender,
+        ),
+      ).toEqual({ error: 'INVALID_PAYLOAD' });
+    }
+  });
 });
