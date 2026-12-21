@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Simple AdBlocker",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "軽量・実用的な広告ブロッカー（ネットワーク広告ブロック & 広告枠非表示）",
   "icons": {
     "16": "icons/icon16.png",
