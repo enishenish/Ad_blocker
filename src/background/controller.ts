@@ -1,3 +1,4 @@
+import { getDnrRuleMetaById } from '../rules/networkDomains.js';
 import {
   extractHostname,
   isHostAllowlisted,
@@ -5,15 +6,31 @@ import {
   isValidDomain,
   normalizeDomain,
   removeMatchingAllowlistEntries,
+  sanitizeBlockedUrl,
 } from '../shared/domain.js';
 import {
+  BlockedDomainSummary,
   BlockerSettings,
+  CosmeticBlockDetail,
+  MAX_COSMETIC_DETAILS_PER_TAB,
+  MAX_NETWORK_LOGS_PER_TAB,
   MessageErrorResponse,
+  NetworkBlockLogEntry,
+  OpenTabOption,
   PopupState,
   RuntimeMessage,
   STATIC_RULESET_ID,
+  TabBlockLogsState,
   TabStats,
 } from '../shared/types.js';
+
+export interface MatchedRuleEvent {
+  tabId: number;
+  ruleId: number;
+  url?: string;
+  resourceType?: string;
+  timeStamp?: number;
+}
 
 export interface BackgroundDeps {
   runtimeId: string;
@@ -51,13 +68,74 @@ function createEmptyTabStats(tabId: number, url: string): TabStats {
     networkBlocked: 0,
     cosmeticHidden: 0,
     navigationTime: Date.now(),
+    networkLogs: [],
+    cosmeticDetails: [],
   };
+}
+
+function summarizeTopBlockedDomains(
+  logs: readonly NetworkBlockLogEntry[],
+  limit = 4,
+): BlockedDomainSummary[] {
+  const counts = new Map<string, BlockedDomainSummary>();
+  for (const entry of logs) {
+    const label = entry.ruleLabel || entry.host || `rule-${entry.ruleId}`;
+    const existing = counts.get(label);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(label, { label, category: entry.category, count: 1 });
+    }
+  }
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, limit);
+}
+
+function parseCosmeticDetails(raw: unknown): CosmeticBlockDetail[] | null {
+  if (raw === undefined) {
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+
+  const sanitized: CosmeticBlockDetail[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') {
+      return null;
+    }
+    const candidate = item as { selector?: unknown; count?: unknown };
+    if (
+      typeof candidate.selector !== 'string' ||
+      candidate.selector.trim().length === 0 ||
+      candidate.selector.length > 200
+    ) {
+      return null;
+    }
+    if (
+      typeof candidate.count !== 'number' ||
+      !Number.isFinite(candidate.count) ||
+      !Number.isInteger(candidate.count) ||
+      candidate.count < 1
+    ) {
+      return null;
+    }
+    sanitized.push({
+      selector: candidate.selector.trim(),
+      count: candidate.count,
+    });
+  }
+
+  sanitized.sort((a, b) => b.count - a.count || a.selector.localeCompare(b.selector));
+  return sanitized.slice(0, MAX_COSMETIC_DETAILS_PER_TAB);
 }
 
 export function createBackgroundController(deps: BackgroundDeps) {
   let pendingTotalIncrement = 0;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushPromise: Promise<void> = Promise.resolve();
+  let logSeq = 0;
   const tabQueues = new Map<number, Promise<void>>();
 
   function enqueueTabUpdate(tabId: number, task: () => Promise<void>): Promise<void> {
@@ -198,6 +276,93 @@ export function createBackgroundController(deps: BackgroundDeps) {
     return buildPopupState(options?.tabId);
   }
 
+  function buildNetworkLogEntry(
+    ruleId: number,
+    options: {
+      url?: string;
+      resourceType?: string;
+      timeStamp?: number;
+      source: 'debug' | 'matched_rules';
+    },
+  ): NetworkBlockLogEntry {
+    const meta = getDnrRuleMetaById(ruleId);
+    const category = meta?.category ?? 'url_filter';
+    const ruleLabel = meta?.label ?? `rule-${ruleId}`;
+    const sanitized = sanitizeBlockedUrl(options.url);
+    const host = sanitized.host || (category !== 'url_filter' ? ruleLabel : '');
+    const displayUrl = sanitized.displayUrl || meta?.urlFilter || `rule #${ruleId}`;
+    logSeq += 1;
+    const timestamp =
+      typeof options.timeStamp === 'number' && Number.isFinite(options.timeStamp)
+        ? options.timeStamp
+        : Date.now();
+
+    return {
+      id: `${timestamp}-${logSeq}`,
+      timestamp,
+      ruleId,
+      category,
+      ruleLabel,
+      host,
+      displayUrl,
+      resourceType: options.resourceType || 'other',
+      source: options.source,
+    };
+  }
+
+  async function syncMatchedRulesFallback(tabId: number, stats: TabStats): Promise<TabStats> {
+    if (!deps.getMatchedRules) {
+      return stats;
+    }
+
+    try {
+      const matched = await deps.getMatchedRules({
+        tabId,
+        minTimeStamp: stats.navigationTime,
+      });
+      const staticMatches = matched.rulesMatchedInfo.filter(
+        (info) => info.rule.rulesetId === STATIC_RULESET_ID,
+      );
+      if (staticMatches.length === 0) {
+        return stats;
+      }
+
+      let changed = false;
+      let nextBlocked = stats.networkBlocked;
+      let nextLogs = stats.networkLogs;
+
+      if (staticMatches.length > nextBlocked) {
+        nextBlocked = staticMatches.length;
+        changed = true;
+      }
+
+      if (nextLogs.length === 0) {
+        const sortedMatches = [...staticMatches].sort((a, b) => b.timeStamp - a.timeStamp);
+        nextLogs = sortedMatches.slice(0, MAX_NETWORK_LOGS_PER_TAB).map((info) =>
+          buildNetworkLogEntry(info.rule.ruleId, {
+            timeStamp: info.timeStamp,
+            source: 'matched_rules',
+          }),
+        );
+        changed = true;
+      }
+
+      if (changed) {
+        const updated: TabStats = {
+          ...stats,
+          networkBlocked: nextBlocked,
+          networkLogs: nextLogs,
+        };
+        await deps.setTabStats(updated);
+        return updated;
+      }
+    } catch {
+      // getMatchedRules may not be available in all contexts.
+    }
+
+    return stats;
+  }
+
   async function buildPopupState(requestedTabId?: number): Promise<PopupState> {
     await flushPendingTotalCount();
 
@@ -222,29 +387,16 @@ export function createBackgroundController(deps: BackgroundDeps) {
 
     let networkBlocked = 0;
     let cosmeticHidden = 0;
+    let topBlockedDomains: BlockedDomainSummary[] = [];
+    let topCosmeticSelectors: CosmeticBlockDetail[] = [];
 
     if (tabId !== null && supported) {
-      const stats = await getOrCreateTabStats(tabId, url);
+      let stats = await getOrCreateTabStats(tabId, url);
+      stats = await syncMatchedRulesFallback(tabId, stats);
       networkBlocked = stats.networkBlocked;
       cosmeticHidden = stats.cosmeticHidden;
-
-      if (deps.getMatchedRules) {
-        try {
-          const matched = await deps.getMatchedRules({
-            tabId,
-            minTimeStamp: stats.navigationTime,
-          });
-          const matchedCount = matched.rulesMatchedInfo.filter(
-            (info) => info.rule.rulesetId === STATIC_RULESET_ID,
-          ).length;
-          if (matchedCount > networkBlocked) {
-            networkBlocked = matchedCount;
-            await deps.setTabStats({ ...stats, networkBlocked });
-          }
-        } catch {
-          // getMatchedRules may not be available in all contexts.
-        }
-      }
+      topBlockedDomains = summarizeTopBlockedDomains(stats.networkLogs, 4);
+      topCosmeticSelectors = stats.cosmeticDetails.slice(0, 3);
     }
 
     return {
@@ -259,7 +411,81 @@ export function createBackgroundController(deps: BackgroundDeps) {
         allowlisted,
         networkBlocked,
         cosmeticHidden,
+        detailedLoggingAvailable: deps.hasFeedbackListener(),
+        topBlockedDomains,
+        topCosmeticSelectors,
       },
+    };
+  }
+
+  async function buildTabBlockLogs(requestedTabId?: number): Promise<TabBlockLogsState> {
+    await flushPendingTotalCount();
+
+    const [settings, allTabs] = await Promise.all([
+      deps.getSettings(),
+      deps.queryTabs({}),
+    ]);
+
+    const supportedTabs = allTabs.filter(
+      (tab): tab is chrome.tabs.Tab & { id: number } =>
+        typeof tab.id === 'number' && isSupportedPageUrl(tab.url),
+    );
+
+    const openTabs: OpenTabOption[] = await Promise.all(
+      supportedTabs.map(async (tab) => {
+        const stats = await deps.getTabStats(tab.id);
+        const hostname = extractHostname(tab.url);
+        const blockedTotal = (stats?.networkBlocked ?? 0) + (stats?.cosmeticHidden ?? 0);
+        return {
+          tabId: tab.id,
+          title: tab.title?.trim() || hostname || tab.url || `Tab ${tab.id}`,
+          hostname,
+          blockedTotal,
+        };
+      }),
+    );
+
+    let targetTab: chrome.tabs.Tab | null = null;
+    if (typeof requestedTabId === 'number') {
+      targetTab = await deps.getTab(requestedTabId);
+    } else {
+      targetTab =
+        supportedTabs.find((tab) => tab.active) ?? supportedTabs[0] ?? null;
+    }
+
+    const tabId = targetTab?.id ?? null;
+    const url = targetTab?.url ?? '';
+    const supported = isSupportedPageUrl(url);
+    const hostname = extractHostname(url);
+    const allowlisted = isHostAllowlisted(hostname, settings.allowlist);
+
+    let networkBlocked = 0;
+    let cosmeticHidden = 0;
+    let networkLogs: NetworkBlockLogEntry[] = [];
+    let cosmeticDetails: CosmeticBlockDetail[] = [];
+
+    if (tabId !== null && supported) {
+      let stats = await getOrCreateTabStats(tabId, url);
+      stats = await syncMatchedRulesFallback(tabId, stats);
+      networkBlocked = stats.networkBlocked;
+      cosmeticHidden = stats.cosmeticHidden;
+      networkLogs = stats.networkLogs;
+      cosmeticDetails = stats.cosmeticDetails;
+    }
+
+    return {
+      enabled: settings.enabled,
+      detailedLoggingAvailable: deps.hasFeedbackListener(),
+      tabId,
+      url,
+      hostname,
+      supported,
+      allowlisted,
+      networkBlocked,
+      cosmeticHidden,
+      networkLogs,
+      cosmeticDetails,
+      openTabs,
     };
   }
 
@@ -280,15 +506,23 @@ export function createBackgroundController(deps: BackgroundDeps) {
     );
   }
 
-  function handleRuleMatched(tabId: number): Promise<void> {
+  function handleRuleMatched(event: MatchedRuleEvent): Promise<void> {
+    const { tabId } = event;
     scheduleTotalCountFlush();
     return enqueueTabUpdate(tabId, async () => {
       const [settings, tab] = await Promise.all([deps.getSettings(), deps.getTab(tabId)]);
       const url = tab?.url ?? '';
       const current = await getOrCreateTabStats(tabId, url);
+      const entry = buildNetworkLogEntry(event.ruleId, {
+        url: event.url,
+        resourceType: event.resourceType,
+        timeStamp: event.timeStamp,
+        source: 'debug',
+      });
       const updated: TabStats = {
         ...current,
         networkBlocked: current.networkBlocked + 1,
+        networkLogs: [entry, ...current.networkLogs].slice(0, MAX_NETWORK_LOGS_PER_TAB),
       };
       await deps.setTabStats(updated);
       await updateBadgeForTab(tabId, url, settings, updated);
@@ -321,7 +555,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
   async function handleRuntimeMessage(
     message: unknown,
     sender: Pick<chrome.runtime.MessageSender, 'id' | 'tab' | 'url'>,
-  ): Promise<PopupState | { ok: true } | MessageErrorResponse> {
+  ): Promise<PopupState | TabBlockLogsState | { ok: true } | MessageErrorResponse> {
     if (sender.id !== deps.runtimeId) {
       return { error: 'UNAUTHORIZED_SENDER' };
     }
@@ -341,6 +575,10 @@ export function createBackgroundController(deps: BackgroundDeps) {
         if (typeof msg.count !== 'number' || !Number.isFinite(msg.count)) {
           return { error: 'INVALID_PAYLOAD' };
         }
+        const details = parseCosmeticDetails(msg.details);
+        if (details === null) {
+          return { error: 'INVALID_PAYLOAD' };
+        }
         const url = sender.tab?.url ?? '';
         const nextCount = Math.max(0, Math.floor(msg.count));
         await enqueueTabUpdate(tabId, async () => {
@@ -351,6 +589,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
           const updated: TabStats = {
             ...current,
             cosmeticHidden: nextCount,
+            cosmeticDetails: nextCount === 0 ? [] : details,
           };
           await deps.setTabStats(updated);
           await updateBadgeForTab(tabId, url, settings, updated);
@@ -377,6 +616,12 @@ export function createBackgroundController(deps: BackgroundDeps) {
             return { error: 'INVALID_PAYLOAD' };
           }
           return await buildPopupState(msg.tabId);
+        }
+        case 'GET_TAB_BLOCK_LOGS': {
+          if (!isValidOptionalTabId(msg.tabId)) {
+            return { error: 'INVALID_PAYLOAD' };
+          }
+          return await buildTabBlockLogs(msg.tabId);
         }
         case 'SET_GLOBAL_ENABLED': {
           if (typeof msg.enabled !== 'boolean' || !isValidOptionalTabId(msg.tabId)) {

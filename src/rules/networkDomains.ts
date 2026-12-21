@@ -7,6 +7,15 @@ export type DnrResourceType =
   | 'media'
   | 'other';
 
+export type DnrRuleCategory = 'global_ad' | 'japan_ad' | 'tracker' | 'url_filter';
+
+export interface DnrRuleMeta {
+  id: number;
+  category: DnrRuleCategory;
+  label: string;
+  urlFilter: string;
+}
+
 export interface DnrBlockRule {
   id: number;
   priority: number;
@@ -150,45 +159,93 @@ export const AD_URL_FILTERS: readonly string[] = [
 
 const VALID_RESOURCE_TYPES = new Set<string>(BLOCK_RESOURCE_TYPES);
 
-/**
- * Generates deduplicated, sequential DNR static block rules from curated domain & URL filter lists.
- */
-export function buildDnrRules(): DnrBlockRule[] {
-  const filters: string[] = [];
+interface InternalRuleDef {
+  category: DnrRuleCategory;
+  label: string;
+  urlFilter: string;
+}
+
+let cachedRuleMetadataMap: Map<number, DnrRuleMeta> | null = null;
+
+function buildRuleDefinitions(): InternalRuleDef[] {
+  const defs: InternalRuleDef[] = [];
   const seen = new Set<string>();
 
-  const addFilter = (urlFilter: string): void => {
-    const trimmed = urlFilter.trim();
-    if (!trimmed || seen.has(trimmed)) {
+  const addDef = (category: DnrRuleCategory, label: string, urlFilter: string): void => {
+    const trimmedFilter = urlFilter.trim();
+    const trimmedLabel = label.trim();
+    if (!trimmedFilter || !trimmedLabel || seen.has(trimmedFilter)) {
       return;
     }
-    seen.add(trimmed);
-    filters.push(trimmed);
+    seen.add(trimmedFilter);
+    defs.push({ category, label: trimmedLabel, urlFilter: trimmedFilter });
   };
 
-  for (const domain of [...GLOBAL_AD_DOMAINS, ...JAPAN_AD_DOMAINS, ...TRACKER_DOMAINS]) {
-    const normalized = domain.trim().toLowerCase();
-    if (normalized) {
-      addFilter(`||${normalized}^`);
+  const domainGroups: ReadonlyArray<{ category: DnrRuleCategory; domains: readonly string[] }> = [
+    { category: 'global_ad', domains: GLOBAL_AD_DOMAINS },
+    { category: 'japan_ad', domains: JAPAN_AD_DOMAINS },
+    { category: 'tracker', domains: TRACKER_DOMAINS },
+  ];
+
+  for (const group of domainGroups) {
+    for (const domain of group.domains) {
+      const normalized = domain.trim().toLowerCase();
+      if (normalized) {
+        addDef(group.category, normalized, `||${normalized}^`);
+      }
     }
   }
 
   for (const urlFilter of AD_URL_FILTERS) {
-    addFilter(urlFilter);
+    const trimmed = urlFilter.trim();
+    if (trimmed) {
+      addDef('url_filter', trimmed, trimmed);
+    }
   }
 
-  return filters.map((urlFilter, index) => ({
+  return defs;
+}
+
+/**
+ * Generates deduplicated, sequential DNR static block rules from curated domain & URL filter lists.
+ */
+export function buildDnrRules(): DnrBlockRule[] {
+  return buildRuleDefinitions().map((def, index) => ({
     id: index + 1,
     priority: 1,
     action: {
       type: 'block',
     },
     condition: {
-      urlFilter,
+      urlFilter: def.urlFilter,
       domainType: 'thirdParty',
       resourceTypes: [...BLOCK_RESOURCE_TYPES],
     },
   }));
+}
+
+/**
+ * Builds metadata entries (id, category, label, urlFilter) aligned with buildDnrRules().
+ */
+export function buildDnrRuleMetadata(): DnrRuleMeta[] {
+  return buildRuleDefinitions().map((def, index) => ({
+    id: index + 1,
+    category: def.category,
+    label: def.label,
+    urlFilter: def.urlFilter,
+  }));
+}
+
+/**
+ * Looks up metadata for a static DNR rule ID (lazily cached).
+ */
+export function getDnrRuleMetaById(ruleId: number): DnrRuleMeta | undefined {
+  if (!cachedRuleMetadataMap) {
+    cachedRuleMetadataMap = new Map(
+      buildDnrRuleMetadata().map((meta) => [meta.id, meta]),
+    );
+  }
+  return cachedRuleMetadataMap.get(ruleId);
 }
 
 /**

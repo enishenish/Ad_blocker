@@ -50,7 +50,13 @@ if (chrome.declarativeNetRequest.onRuleMatchedDebug) {
     if (info.rule.rulesetId !== STATIC_RULESET_ID || info.request.tabId < 0) {
       return;
     }
-    void controller.handleRuleMatched(info.request.tabId);
+    void controller.handleRuleMatched({
+      tabId: info.request.tabId,
+      ruleId: info.rule.ruleId,
+      url: info.request.url,
+      resourceType: info.request.type,
+      timeStamp: Date.now(),
+    });
   });
 }
 

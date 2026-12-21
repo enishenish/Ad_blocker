@@ -19,22 +19,28 @@ describe('content script cosmetic controller', () => {
     const styleEl = document.getElementById(STYLE_ELEMENT_ID);
     expect(styleEl).not.toBeNull();
     expect(styleEl?.textContent).toContain('ins.adsbygoogle');
-    expect(reportCount).toHaveBeenLastCalledWith(2);
+    expect(reportCount).toHaveBeenLastCalledWith(2, [
+      { selector: '.ad-banner', count: 1 },
+      { selector: 'ins.adsbygoogle', count: 1 },
+    ]);
 
     // Allowlist parent domain -> removes style and resets reported count to 0
     controller.applyState(true, ['example.com']);
     expect(document.getElementById(STYLE_ELEMENT_ID)).toBeNull();
-    expect(reportCount).toHaveBeenLastCalledWith(0);
+    expect(reportCount).toHaveBeenLastCalledWith(0, []);
 
     // Re-enable by clearing allowlist -> re-injects style and recounts
     controller.applyState(true, []);
     expect(document.getElementById(STYLE_ELEMENT_ID)).not.toBeNull();
-    expect(reportCount).toHaveBeenLastCalledWith(2);
+    expect(reportCount).toHaveBeenLastCalledWith(2, [
+      { selector: '.ad-banner', count: 1 },
+      { selector: 'ins.adsbygoogle', count: 1 },
+    ]);
 
     // Global disable -> removes style and resets count
     controller.applyState(false, []);
     expect(document.getElementById(STYLE_ELEMENT_ID)).toBeNull();
-    expect(reportCount).toHaveBeenLastCalledWith(0);
+    expect(reportCount).toHaveBeenLastCalledWith(0, []);
 
     controller.stopObserver();
   });

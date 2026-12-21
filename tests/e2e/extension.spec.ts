@@ -15,7 +15,7 @@ const TEST_HTML = `<!doctype html>
     <ins class="adsbygoogle" id="test-adsense" style="display:block;width:300px;height:250px;">AdSense</ins>
     <div id="div-gpt-ad-1" style="display:block;width:300px;height:250px;">GPT</div>
     <div class="ad-banner" id="test-banner" style="display:block;width:300px;height:100px;">Banner</div>
-    <script src="https://doubleclick.net/test-ad.js" async></script>
+    <script src="https://doubleclick.net/test-ad.js?token=secret123" async></script>
   </body>
 </html>`;
 
@@ -124,6 +124,35 @@ test.describe('Simple AdBlocker Chrome MV3 E2E', () => {
     await expect
       .poll(async () => Number((await popup.locator('#page-blocked-total').textContent()) ?? '0'))
       .toBeGreaterThanOrEqual(3);
+
+    await expect(popup.locator('#blocked-preview-list')).toContainText('ins.adsbygoogle');
+    await expect(popup.locator('#open-logs-btn')).toBeVisible();
+
+    // Open dedicated blocked-logs page and verify network + cosmetic entries & filtering
+    const logsPage = await context.newPage();
+    await logsPage.goto(`chrome-extension://${extensionId}/logs/index.html?tabId=${tabId}`, {
+      waitUntil: 'domcontentloaded',
+    });
+
+    await expect(logsPage.locator('#log-domain')).toHaveText('127.0.0.1');
+    await expect
+      .poll(async () => (await logsPage.locator('#network-log-list').textContent()) ?? '')
+      .toContain('doubleclick.net');
+    await expect(logsPage.locator('#network-log-list')).not.toContainText('token=secret123');
+    await expect(logsPage.locator('#cosmetic-detail-list')).toContainText('ins.adsbygoogle');
+    await expect(logsPage.locator('#cosmetic-detail-list')).toContainText('div[id^="div-gpt-ad"]');
+    await expect(logsPage.locator('#cosmetic-detail-list')).toContainText('.ad-banner');
+
+    await logsPage.locator('#category-filter').selectOption('cosmetic');
+    await expect(logsPage.locator('#network-section')).toBeHidden();
+    await expect(logsPage.locator('#cosmetic-section')).toBeVisible();
+
+    await logsPage.locator('#category-filter').selectOption('all');
+    await logsPage.locator('#search-input').fill('doubleclick');
+    await expect(logsPage.locator('#network-log-list')).toContainText('doubleclick.net');
+    await expect(logsPage.locator('#cosmetic-detail-list li')).toHaveCount(0);
+
+    await logsPage.close();
 
     // 1. Allowlist current site -> ad slots become visible immediately & reload banner appears
     await popup.locator('#allowlist-toggle + .slider').click();

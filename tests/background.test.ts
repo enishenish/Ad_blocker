@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BackgroundDeps, createBackgroundController } from '../src/background/controller.js';
-import { BlockerSettings, PopupState, TabStats } from '../src/shared/types.js';
+import {
+  BlockerSettings,
+  MAX_NETWORK_LOGS_PER_TAB,
+  PopupState,
+  STATIC_RULESET_ID,
+  TabBlockLogsState,
+  TabStats,
+} from '../src/shared/types.js';
 
 function createHarness(initial?: {
   settings?: BlockerSettings;
@@ -107,17 +114,38 @@ describe('background controller security and concurrency', () => {
     };
 
     const ok = await controller.handleRuntimeMessage(
-      { type: 'REPORT_COSMETIC_COUNT', count: 4 },
+      {
+        type: 'REPORT_COSMETIC_COUNT',
+        count: 4,
+        details: [
+          { selector: 'ins.adsbygoogle', count: 3 },
+          { selector: '.ad-banner', count: 1 },
+        ],
+      },
       tabSender,
     );
     expect(ok).toEqual({ ok: true });
     expect(getTabStatsSync(1)?.cosmeticHidden).toBe(4);
+    expect(getTabStatsSync(1)?.cosmeticDetails).toEqual([
+      { selector: 'ins.adsbygoogle', count: 3 },
+      { selector: '.ad-banner', count: 1 },
+    ]);
 
     const badCount = await controller.handleRuntimeMessage(
       { type: 'REPORT_COSMETIC_COUNT', count: Number.NaN },
       tabSender,
     );
     expect(badCount).toEqual({ error: 'INVALID_PAYLOAD' });
+
+    const badDetails = await controller.handleRuntimeMessage(
+      {
+        type: 'REPORT_COSMETIC_COUNT',
+        count: 1,
+        details: [{ selector: '', count: 1 }],
+      },
+      tabSender,
+    );
+    expect(badDetails).toEqual({ error: 'INVALID_PAYLOAD' });
 
     const badDomain = await controller.handleRuntimeMessage(
       { type: 'TOGGLE_ALLOWLIST', domain: 'https://bad domain/path', allowlisted: true },
@@ -144,9 +172,123 @@ describe('background controller security and concurrency', () => {
     const { controller, getTabStatsSync } = createHarness();
 
     await Promise.all(
-      Array.from({ length: 10 }, () => controller.handleRuleMatched(1)),
+      Array.from({ length: 10 }, (_, idx) =>
+        controller.handleRuleMatched({
+          tabId: 1,
+          ruleId: 1,
+          url: `https://doubleclick.net/ad-${idx}.js?secret=1`,
+          resourceType: 'script',
+          timeStamp: 1000 + idx,
+        }),
+      ),
     );
 
-    expect(getTabStatsSync(1)?.networkBlocked).toBe(10);
+    const stats = getTabStatsSync(1);
+    expect(stats?.networkBlocked).toBe(10);
+    expect(stats?.networkLogs).toHaveLength(10);
+    expect(stats?.networkLogs[0].displayUrl).not.toContain('secret=1');
+    expect(stats?.networkLogs[0].category).toBe('global_ad');
+    expect(stats?.networkLogs[0].resourceType).toBe('script');
+  });
+
+  it('caps stored network logs per tab while preserving total networkBlocked count', async () => {
+    const { controller, getTabStatsSync } = createHarness();
+
+    for (let i = 0; i < MAX_NETWORK_LOGS_PER_TAB + 15; i += 1) {
+      await controller.handleRuleMatched({
+        tabId: 1,
+        ruleId: 1,
+        url: `https://doubleclick.net/item-${i}.js?token=abc`,
+        resourceType: 'script',
+        timeStamp: 2000 + i,
+      });
+    }
+
+    const stats = getTabStatsSync(1);
+    expect(stats?.networkBlocked).toBe(MAX_NETWORK_LOGS_PER_TAB + 15);
+    expect(stats?.networkLogs).toHaveLength(MAX_NETWORK_LOGS_PER_TAB);
+    expect(stats?.networkLogs[0].displayUrl).toBe(
+      `https://doubleclick.net/item-${MAX_NETWORK_LOGS_PER_TAB + 14}.js`,
+    );
+  });
+
+  it('restricts GET_TAB_BLOCK_LOGS to extension pages and supports popup summaries', async () => {
+    const { controller } = createHarness();
+    const tabSender = {
+      id: 'ext-id-123',
+      url: 'https://news.example.com/article',
+      tab: { id: 1, url: 'https://news.example.com/article' } as chrome.tabs.Tab,
+    };
+
+    expect(
+      await controller.handleRuntimeMessage({ type: 'GET_TAB_BLOCK_LOGS', tabId: 1 }, tabSender),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
+
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/tag.js?sid=999',
+      resourceType: 'script',
+      timeStamp: 5000,
+    });
+    await controller.handleRuntimeMessage(
+      {
+        type: 'REPORT_COSMETIC_COUNT',
+        count: 2,
+        details: [{ selector: 'ins.adsbygoogle', count: 2 }],
+      },
+      tabSender,
+    );
+
+    const popupState = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      { id: 'ext-id-123', url: 'chrome-extension://ext-id-123/popup/index.html' },
+    )) as PopupState;
+    expect(popupState.currentTab.detailedLoggingAvailable).toBe(true);
+    expect(popupState.currentTab.topBlockedDomains).toEqual([
+      { label: 'doubleclick.net', category: 'global_ad', count: 1 },
+    ]);
+    expect(popupState.currentTab.topCosmeticSelectors).toEqual([
+      { selector: 'ins.adsbygoogle', count: 2 },
+    ]);
+
+    const logsState = (await controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      { id: 'ext-id-123', url: 'chrome-extension://ext-id-123/logs/index.html' },
+    )) as TabBlockLogsState;
+    expect(logsState.networkLogs).toHaveLength(1);
+    expect(logsState.networkLogs[0].displayUrl).toBe('https://doubleclick.net/tag.js');
+    expect(logsState.cosmeticDetails).toEqual([{ selector: 'ins.adsbygoogle', count: 2 }]);
+    expect(logsState.openTabs).toEqual([
+      {
+        tabId: 1,
+        title: 'news.example.com',
+        hostname: 'news.example.com',
+        blockedTotal: 3,
+      },
+    ]);
+  });
+
+  it('falls back to getMatchedRules when networkLogs are empty', async () => {
+    const { controller, deps } = createHarness();
+    deps.getMatchedRules = vi.fn(async () => ({
+      rulesMatchedInfo: [
+        {
+          rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID },
+          tabId: 1,
+          timeStamp: 12345,
+        },
+      ],
+    }));
+
+    const logsState = (await controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      { id: 'ext-id-123', url: 'chrome-extension://ext-id-123/logs/index.html' },
+    )) as TabBlockLogsState;
+
+    expect(logsState.networkBlocked).toBe(1);
+    expect(logsState.networkLogs).toHaveLength(1);
+    expect(logsState.networkLogs[0].source).toBe('matched_rules');
+    expect(logsState.networkLogs[0].ruleLabel).toBe('doubleclick.net');
   });
 });

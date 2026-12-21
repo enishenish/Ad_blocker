@@ -28,6 +28,7 @@ describe('dist build artifacts', () => {
       manifest.background.service_worker,
       ...manifest.content_scripts.flatMap((cs) => cs.js),
       manifest.action.default_popup,
+      'logs/index.html',
       ...Object.values(manifest.icons),
       ...manifest.declarative_net_request.rule_resources.map((r) => r.path),
     ];

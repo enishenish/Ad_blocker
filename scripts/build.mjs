@@ -55,6 +55,19 @@ async function main() {
     },
   });
 
+  // 1b. Blocked-logs detail page build (standard HTML/TS/CSS bundle)
+  await build({
+    configFile: false,
+    publicDir: false,
+    root: path.resolve(rootDir, 'src/logs'),
+    base: './',
+    build: {
+      outDir: path.resolve(distDir, 'logs'),
+      emptyOutDir: true,
+      target: 'es2022',
+    },
+  });
+
   // 2. Background Service Worker build (self-contained ESM)
   await buildSingleEntry({
     entry: 'src/background/index.ts',
@@ -105,6 +118,11 @@ async function main() {
   const parsedRules = JSON.parse(fs.readFileSync(rulesPath, 'utf8'));
   if (!Array.isArray(parsedRules) || parsedRules.length === 0) {
     throw new Error('Build invariant violated: dist/rules/ad_rules.json is not a valid non-empty array.');
+  }
+
+  const logsHtmlPath = path.resolve(distDir, 'logs/index.html');
+  if (!fs.existsSync(logsHtmlPath)) {
+    throw new Error('Build invariant violated: dist/logs/index.html is missing.');
   }
 
   console.log(

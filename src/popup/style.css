@@ -192,6 +192,90 @@ body {
   gap: 8px;
 }
 
+.blocked-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.blocked-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.blocked-preview-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.blocked-preview-list.hidden {
+  display: none;
+}
+
+.blocked-preview-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 11px;
+}
+
+.preview-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.preview-badge.is-tracker {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.preview-badge.is-japan {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.preview-badge.is-url {
+  background: #f3e8ff;
+  color: #7e22ce;
+}
+
+.preview-badge.is-cosmetic {
+  background: var(--slate-soft);
+  color: #334155;
+}
+
+.preview-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+}
+
+.preview-count {
+  flex-shrink: 0;
+  font-weight: 700;
+  color: var(--muted);
+}
+
 .allowlist-header {
   display: flex;
   align-items: center;

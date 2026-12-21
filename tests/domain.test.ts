@@ -7,6 +7,7 @@ import {
   normalizeAllowlist,
   normalizeDomain,
   removeMatchingAllowlistEntries,
+  sanitizeBlockedUrl,
 } from '../src/shared/domain.js';
 
 describe('domain utilities', () => {
@@ -73,5 +74,23 @@ describe('domain utilities', () => {
       'news.example.com',
       'other.jp',
     ]);
+  });
+
+  it('sanitizes blocked request URLs by stripping query strings and hash fragments', () => {
+    expect(
+      sanitizeBlockedUrl('https://WWW.DoubleClick.Net/pagead/view?token=secret&id=123#frag'),
+    ).toEqual({
+      host: 'doubleclick.net',
+      displayUrl: 'https://www.doubleclick.net/pagead/view',
+    });
+    expect(sanitizeBlockedUrl('http://ads.example.jp/banner.js?foo=bar')).toEqual({
+      host: 'ads.example.jp',
+      displayUrl: 'http://ads.example.jp/banner.js',
+    });
+    expect(sanitizeBlockedUrl('not a valid url')).toEqual({
+      host: '',
+      displayUrl: 'not a valid url',
+    });
+    expect(sanitizeBlockedUrl(undefined)).toEqual({ host: '', displayUrl: '' });
   });
 });

@@ -7,7 +7,9 @@ import {
 } from '../src/rules/cosmeticSelectors.js';
 import {
   BLOCK_RESOURCE_TYPES,
+  buildDnrRuleMetadata,
   buildDnrRules,
+  getDnrRuleMetaById,
   validateDnrRules,
 } from '../src/rules/networkDomains.js';
 
@@ -61,6 +63,27 @@ describe('network DNR rules', () => {
       const matched = rules.filter((rule) => matchesUrlFilter(safeUrl, rule.condition.urlFilter));
       expect(matched, `Expected no DNR rule to match safe URL: ${safeUrl}`).toEqual([]);
     }
+  });
+
+  it('builds aligned rule metadata with categories and lookup by ID', () => {
+    const rules = buildDnrRules();
+    const metadata = buildDnrRuleMetadata();
+
+    expect(metadata).toHaveLength(rules.length);
+    for (let i = 0; i < rules.length; i += 1) {
+      expect(metadata[i].id).toBe(rules[i].id);
+      expect(metadata[i].urlFilter).toBe(rules[i].condition.urlFilter);
+    }
+
+    const byLabel = new Map(metadata.map((m) => [m.label, m]));
+    expect(byLabel.get('doubleclick.net')?.category).toBe('global_ad');
+    expect(byLabel.get('microad.jp')?.category).toBe('japan_ad');
+    expect(byLabel.get('google-analytics.com')?.category).toBe('tracker');
+    expect(byLabel.get('/pagead/js/adsbygoogle.js')?.category).toBe('url_filter');
+
+    const first = metadata[0];
+    expect(getDnrRuleMetaById(first.id)).toEqual(first);
+    expect(getDnrRuleMetaById(999999)).toBeUndefined();
   });
 });
 

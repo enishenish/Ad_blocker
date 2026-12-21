@@ -51,11 +51,20 @@ export async function resetTotalBlockedCount(): Promise<void> {
 export async function getTabStats(tabId: number): Promise<TabStats | null> {
   const key = tabStatsKey(tabId);
   const stored = await chrome.storage.session.get(key);
-  const stats = stored[key] as TabStats | undefined;
+  const stats = stored[key] as Partial<TabStats> | undefined;
   if (!stats || typeof stats !== 'object') {
     return null;
   }
-  return stats;
+  return {
+    tabId: typeof stats.tabId === 'number' ? stats.tabId : tabId,
+    url: typeof stats.url === 'string' ? stats.url : '',
+    hostname: typeof stats.hostname === 'string' || stats.hostname === null ? stats.hostname : null,
+    networkBlocked: typeof stats.networkBlocked === 'number' ? stats.networkBlocked : 0,
+    cosmeticHidden: typeof stats.cosmeticHidden === 'number' ? stats.cosmeticHidden : 0,
+    navigationTime: typeof stats.navigationTime === 'number' ? stats.navigationTime : Date.now(),
+    networkLogs: Array.isArray(stats.networkLogs) ? stats.networkLogs : [],
+    cosmeticDetails: Array.isArray(stats.cosmeticDetails) ? stats.cosmeticDetails : [],
+  };
 }
 
 export async function setTabStats(stats: TabStats): Promise<void> {

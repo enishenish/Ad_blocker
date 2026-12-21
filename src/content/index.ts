@@ -1,7 +1,11 @@
 import { buildCosmeticCss, getCosmeticSelectorsForHost } from '../rules/cosmeticSelectors.js';
 import { extractHostname, isHostAllowlisted } from '../shared/domain.js';
 import { getSettings } from '../shared/storage.js';
-import { RuntimeMessage } from '../shared/types.js';
+import {
+  CosmeticBlockDetail,
+  MAX_COSMETIC_DETAILS_PER_TAB,
+  RuntimeMessage,
+} from '../shared/types.js';
 
 export const STYLE_ELEMENT_ID = 'simple-adblocker-cosmetic';
 
@@ -24,13 +28,44 @@ export function countMatchingElements(doc: Document, selectors: readonly string[
   }
 }
 
+export function collectCosmeticMatches(
+  doc: Document,
+  selectors: readonly string[],
+): { count: number; details: CosmeticBlockDetail[] } {
+  if (!doc.documentElement || selectors.length === 0) {
+    return { count: 0, details: [] };
+  }
+
+  const count = countMatchingElements(doc, selectors);
+  const details: CosmeticBlockDetail[] = [];
+
+  for (const selector of selectors) {
+    try {
+      const matched = doc.querySelectorAll(selector).length;
+      if (matched > 0) {
+        details.push({ selector, count: matched });
+      }
+    } catch {
+      // Ignore invalid selector in detail collection.
+    }
+  }
+
+  details.sort((a, b) => b.count - a.count || a.selector.localeCompare(b.selector));
+
+  return {
+    count,
+    details: details.slice(0, MAX_COSMETIC_DETAILS_PER_TAB),
+  };
+}
+
 export function createCosmeticController(
   doc: Document,
   getHref: () => string,
-  reportCount: (count: number) => void,
+  reportCount: (count: number, details: CosmeticBlockDetail[]) => void,
 ) {
   let observer: MutationObserver | null = null;
   let countTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastReportedSignature = '';
   let lastReportedCount = -1;
   let isCurrentlyActive = false;
 
@@ -61,12 +96,14 @@ export function createCosmeticController(
     }
   }
 
-  function emitCount(count: number): void {
-    if (count === lastReportedCount) {
+  function emitCount(count: number, details: CosmeticBlockDetail[]): void {
+    const signature = `${count}|${details.map((d) => `${d.selector}:${d.count}`).join(',')}`;
+    if (signature === lastReportedSignature) {
       return;
     }
+    lastReportedSignature = signature;
     lastReportedCount = count;
-    reportCount(count);
+    reportCount(count, details);
   }
 
   function scheduleCountUpdate(selectors: readonly string[]): void {
@@ -78,7 +115,8 @@ export function createCosmeticController(
       if (!isCurrentlyActive) {
         return;
       }
-      emitCount(countMatchingElements(doc, selectors));
+      const { count, details } = collectCosmeticMatches(doc, selectors);
+      emitCount(count, details);
     }, 250);
   }
 
@@ -115,7 +153,7 @@ export function createCosmeticController(
       stopObserver();
       removeCosmeticStyle();
       if (lastReportedCount > 0) {
-        emitCount(0);
+        emitCount(0, []);
       }
       return;
     }
@@ -130,7 +168,8 @@ export function createCosmeticController(
       if (!doc.getElementById(STYLE_ELEMENT_ID)) {
         injectCosmeticStyle(selectors);
       }
-      emitCount(countMatchingElements(doc, selectors));
+      const { count, details } = collectCosmeticMatches(doc, selectors);
+      emitCount(count, details);
       startObserver(selectors);
     };
 
@@ -151,8 +190,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage && chrome.storage
   const controller = createCosmeticController(
     document,
     () => window.location.href,
-    (count) => {
-      const msg: RuntimeMessage = { type: 'REPORT_COSMETIC_COUNT', count };
+    (count, details) => {
+      const msg: RuntimeMessage = { type: 'REPORT_COSMETIC_COUNT', count, details };
       try {
         void chrome.runtime.sendMessage(msg).catch(() => undefined);
       } catch {

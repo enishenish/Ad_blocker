@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>遮断ログ詳細 - Simple AdBlocker</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="logs-page">
+      <header class="page-header">
+        <div class="brand">
+          <span class="shield-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+              <path
+                d="M12 2.5L4.5 5.6V11.8C4.5 16.7 7.7 21.1 12 22.5C16.3 21.1 19.5 16.7 19.5 11.8V5.6L12 2.5Z"
+                fill="currentColor"
+              />
+              <path
+                d="M9.2 12.2L11.2 14.2L15.2 9.8"
+                stroke="#ffffff"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </span>
+          <div>
+            <h1 class="title">遮断ログ詳細</h1>
+            <p class="subtitle">Simple AdBlocker</p>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <label class="control-group" for="tab-select">
+            <span class="control-label">対象タブ</span>
+            <select id="tab-select" class="select"></select>
+          </label>
+          <button type="button" class="btn btn-primary" id="refresh-btn">更新</button>
+        </div>
+      </header>
+
+      <section class="card summary-card">
+        <div class="summary-top">
+          <div class="summary-target">
+            <span class="card-label">対象サイト</span>
+            <strong class="summary-domain" id="log-domain">-</strong>
+          </div>
+          <span class="status-badge" id="log-status-badge">読み込み中...</span>
+        </div>
+
+        <div class="summary-stats">
+          <div class="summary-stat">
+            <span class="card-label">合計遮断</span>
+            <strong class="stat-number" id="log-total-count">0</strong>
+          </div>
+          <div class="summary-stat">
+            <span class="card-label">通信ブロック</span>
+            <strong class="stat-number" id="log-network-count">0</strong>
+          </div>
+          <div class="summary-stat">
+            <span class="card-label">広告枠非表示</span>
+            <strong class="stat-number" id="log-cosmetic-count">0</strong>
+          </div>
+        </div>
+
+        <p class="privacy-note">
+          ※ URLのクエリパラメータ（?以降）およびハッシュ（#以降）はプライバシー保護のため除外して保存・表示しています。
+        </p>
+      </section>
+
+      <div class="notice hidden" id="fallback-notice">
+        この環境では <code>onRuleMatchedDebug</code> が利用できないため、ルール一致情報のみ表示しています（URLやリソース種別は省略されます）。
+      </div>
+
+      <section class="card filter-bar">
+        <label class="control-group" for="category-filter">
+          <span class="control-label">カテゴリ</span>
+          <select id="category-filter" class="select">
+            <option value="all">すべて</option>
+            <option value="global_ad">海外広告</option>
+            <option value="japan_ad">日本広告</option>
+            <option value="tracker">トラッカー</option>
+            <option value="url_filter">URLフィルタ</option>
+            <option value="cosmetic">広告枠非表示</option>
+          </select>
+        </label>
+        <label class="control-group search-group" for="search-input">
+          <span class="control-label">検索</span>
+          <input
+            type="search"
+            id="search-input"
+            class="input"
+            placeholder="ドメイン・URL・種別・セレクタで絞り込み"
+          />
+        </label>
+      </section>
+
+      <section class="card log-section" id="network-section">
+        <div class="section-header">
+          <h2 class="section-title">通信ブロックログ</h2>
+          <span class="count-pill" id="network-visible-count">0</span>
+        </div>
+        <div class="table-wrap">
+          <table class="log-table">
+            <thead>
+              <tr>
+                <th>時刻</th>
+                <th>カテゴリ</th>
+                <th>種別</th>
+                <th>ルール / ドメイン</th>
+                <th>URL（クエリ除外）</th>
+              </tr>
+            </thead>
+            <tbody id="network-log-list"></tbody>
+          </table>
+        </div>
+        <p class="empty-message" id="network-log-empty">該当する通信ブロックログはありません</p>
+      </section>
+
+      <section class="card log-section" id="cosmetic-section">
+        <div class="section-header">
+          <h2 class="section-title">非表示にした広告枠セレクタ</h2>
+          <span class="count-pill" id="cosmetic-visible-count">0</span>
+        </div>
+        <ul class="cosmetic-list" id="cosmetic-detail-list"></ul>
+        <p class="empty-message" id="cosmetic-detail-empty">該当する広告枠非表示の記録はありません</p>
+      </section>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

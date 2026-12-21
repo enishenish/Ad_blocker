@@ -29,6 +29,9 @@ function createState(overrides?: Partial<PopupState>): PopupState {
       allowlisted: true,
       networkBlocked: 3,
       cosmeticHidden: 2,
+      detailedLoggingAvailable: true,
+      topBlockedDomains: [{ label: 'doubleclick.net', category: 'global_ad', count: 3 }],
+      topCosmeticSelectors: [{ selector: 'ins.adsbygoogle', count: 2 }],
     },
     ...overrides,
   };
@@ -54,10 +57,17 @@ describe('popup UI', () => {
       }
       return state;
     });
+    const tabsCreate = vi.fn(async () => undefined);
 
     vi.stubGlobal('chrome', {
-      runtime: { sendMessage },
-      tabs: { reload: vi.fn(async () => undefined) },
+      runtime: {
+        sendMessage,
+        getURL: (p: string) => `chrome-extension://ext-id-123/${p}`,
+      },
+      tabs: {
+        reload: vi.fn(async () => undefined),
+        create: tabsCreate,
+      },
     });
 
     await initPopup(document, '?tabId=7');
@@ -67,6 +77,15 @@ describe('popup UI', () => {
     expect(document.getElementById('current-domain')?.textContent).toBe('news.example.com');
     expect(document.getElementById('page-blocked-total')?.textContent).toBe('5');
     expect(document.getElementById('total-blocked-count')?.textContent).toBe('42');
+    expect(document.getElementById('blocked-preview-list')?.textContent).toContain('doubleclick.net');
+    expect(document.getElementById('blocked-preview-list')?.textContent).toContain('ins.adsbygoogle');
+
+    document.getElementById('open-logs-btn')?.click();
+    await vi.waitFor(() => {
+      expect(tabsCreate).toHaveBeenCalledWith({
+        url: 'chrome-extension://ext-id-123/logs/index.html?tabId=7',
+      });
+    });
 
     // Removing parent domain "example.com" while viewing "news.example.com" shows reload banner
     const removeBtn = document.querySelector<HTMLButtonElement>('.remove-btn');

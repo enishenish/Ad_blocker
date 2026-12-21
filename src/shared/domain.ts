@@ -123,3 +123,30 @@ export function removeMatchingAllowlistEntries(
     (entry) => !isHostAllowlisted(normalizedHost, [entry]),
   );
 }
+
+/**
+ * Strips query parameters and hash fragments from a blocked request URL for privacy-safe display.
+ */
+export function sanitizeBlockedUrl(rawUrl: string | undefined | null): {
+  host: string;
+  displayUrl: string;
+} {
+  if (!rawUrl) {
+    return { host: '', displayUrl: '' };
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return {
+        host: normalizeDomain(parsed.hostname),
+        displayUrl: `${parsed.origin}${parsed.pathname}`,
+      };
+    }
+  } catch {
+    // Fall through to trimmed raw string fallback.
+  }
+  return {
+    host: '',
+    displayUrl: rawUrl.trim().slice(0, 120),
+  };
+}

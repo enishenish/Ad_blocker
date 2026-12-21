@@ -1,5 +1,9 @@
+import type { DnrRuleCategory } from '../rules/networkDomains.js';
+
 export const STATIC_RULESET_ID = 'ad_rules';
 export const ALLOWLIST_RULE_ID_BASE = 100000;
+export const MAX_NETWORK_LOGS_PER_TAB = 100;
+export const MAX_COSMETIC_DETAILS_PER_TAB = 50;
 
 export interface BlockerSettings {
   enabled: boolean;
@@ -11,6 +15,36 @@ export const DEFAULT_SETTINGS: BlockerSettings = {
   allowlist: [],
 };
 
+export interface NetworkBlockLogEntry {
+  id: string;
+  timestamp: number;
+  ruleId: number;
+  category: DnrRuleCategory;
+  ruleLabel: string;
+  host: string;
+  displayUrl: string;
+  resourceType: string;
+  source: 'debug' | 'matched_rules';
+}
+
+export interface CosmeticBlockDetail {
+  selector: string;
+  count: number;
+}
+
+export interface BlockedDomainSummary {
+  label: string;
+  category: DnrRuleCategory;
+  count: number;
+}
+
+export interface OpenTabOption {
+  tabId: number;
+  title: string;
+  hostname: string | null;
+  blockedTotal: number;
+}
+
 export interface TabStats {
   tabId: number;
   url: string;
@@ -18,6 +52,8 @@ export interface TabStats {
   networkBlocked: number;
   cosmeticHidden: number;
   navigationTime: number;
+  networkLogs: NetworkBlockLogEntry[];
+  cosmeticDetails: CosmeticBlockDetail[];
 }
 
 export interface PopupState {
@@ -32,11 +68,30 @@ export interface PopupState {
     allowlisted: boolean;
     networkBlocked: number;
     cosmeticHidden: number;
+    detailedLoggingAvailable: boolean;
+    topBlockedDomains: BlockedDomainSummary[];
+    topCosmeticSelectors: CosmeticBlockDetail[];
   };
+}
+
+export interface TabBlockLogsState {
+  enabled: boolean;
+  detailedLoggingAvailable: boolean;
+  tabId: number | null;
+  url: string;
+  hostname: string | null;
+  supported: boolean;
+  allowlisted: boolean;
+  networkBlocked: number;
+  cosmeticHidden: number;
+  networkLogs: NetworkBlockLogEntry[];
+  cosmeticDetails: CosmeticBlockDetail[];
+  openTabs: OpenTabOption[];
 }
 
 export type PopupToBackgroundMessage =
   | { type: 'GET_POPUP_STATE'; tabId?: number }
+  | { type: 'GET_TAB_BLOCK_LOGS'; tabId?: number }
   | { type: 'SET_GLOBAL_ENABLED'; enabled: boolean; tabId?: number }
   | { type: 'TOGGLE_ALLOWLIST'; domain: string; allowlisted: boolean; tabId?: number }
   | { type: 'REMOVE_ALLOWLIST_DOMAIN'; domain: string; tabId?: number }
@@ -45,6 +100,7 @@ export type PopupToBackgroundMessage =
 export type ContentToBackgroundMessage = {
   type: 'REPORT_COSMETIC_COUNT';
   count: number;
+  details?: CosmeticBlockDetail[];
 };
 
 export type BackgroundToContentMessage = {
