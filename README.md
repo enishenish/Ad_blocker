@@ -10,39 +10,44 @@ TypeScript + Vite + Vitest を用いて構築し、ランタイム依存ライ�
 - **ポップアップ UI（日本語）**:
   - 全体の ON / OFF 切り替え
   - 現在表示中サイトの許可（ホワイトリスト）ON / OFF 切り替え＆登録済み許可サイト一覧の管理
-  - このページでのブロック数（通信ブロック / 広告枠非表示の内訳）および累計ブロック数の表示・リセット
+  - このページでのブロック数（通信ブロック / 広告枠非表示の内訳）・主な遮断項目のプレビュー、および累計ブロック数の表示・リセット
   - 設定変更時の再読み込み案内
+- **遮断ログ詳細ページ（別タブ）**: ポップアップの「詳細ログを開く」から、タブごとの通信ブロックログ（時刻・カテゴリ・リソース種別・ルール/ドメイン・クエリ除外URL）と非表示にした広告枠セレクタ一覧を確認できます。カテゴリ絞り込み・キーワード検索・対象タブ切り替えに対応しています。
 - **ツールバーバッジ表示**: 現在のタブでブロックした広告数（または停止中 `OFF` / `許可`）をリアルタイム表示します。
 
 ## 技術スタック
 
 - **プラットフォーム**: Chrome Extension Manifest V3
 - **言語 / ビルド**: TypeScript (`strict: true`), Vite
-- **テスト**: Vitest
+- **テスト**: Vitest, happy-dom, Playwright（実 Chromium E2E）
 - **ランタイム依存**: なし（`devDependencies` のみ）
 
-## 予定ディレクトリ構成
+## ディレクトリ構成
 
 ```text
 adblocker/
+├── .github/workflows/ci.yml      # GitHub Actions CI
 ├── AGENTS.md                     # エージェント・開発者向け規約と不変条件
 ├── README.md                     # 本ファイル
 ├── docs/
 │   ├── architecture.md           # システム構成・ビルド・メッセージング・ストレージ設計
 │   ├── filtering-policy.md       # 広告・トラッカールールおよび誤検知防止方針
-│   └── implementation-plan.md    # マイルストーン別の実装計画と検証手順
+│   ├── implementation-plan.md    # マイルストーン別の実装計画と検証手順
+│   └── technical-overview.md     # 技術全体像の詳細解説
+├── playwright.config.ts          # Playwright E2E テスト設定
 ├── public/manifest.json          # Chrome Manifest V3 マニフェスト
 ├── scripts/                      # ビルドスクリプト・PNGアイコン生成スクリプト
 ├── src/
-│   ├── shared/                   # 共通型・ドメイン判定・Chrome Storage ラッパー
-│   ├── rules/                    # DNR ネットワークルール定義・コスメティックセレクタ
-│   ├── background/               # Service Worker・DNR 同期・バッジ/統計管理
-│   ├── content/                  # CSS 注入・MutationObserver 計測
-│   └── popup/                    # ポップアップ UI
-└── tests/                        # Vitest ユニットテスト
+│   ├── shared/                   # 共通型・ドメイン判定・URL無害化・Chrome Storage ラッパー
+│   ├── rules/                    # DNR ネットワークルール定義・メタデータ・コスメティックセレクタ
+│   ├── background/               # Service Worker アダプタ・コントローラ・DNR 同期・バッジ/統計管理
+│   ├── content/                  # CSS 注入・MutationObserver 計測・セレクタ別詳細報告
+│   ├── popup/                    # ポップアップ UI（320px 幅）
+│   └── logs/                     # 遮断ログ詳細ページ（別タブ拡張ページ）
+└── tests/                        # Vitest ユニット / DOM / 回帰 / 成果物テスト & Playwright E2E (tests/e2e/)
 ```
 
-## ビルドと Chrome への読み込み手順（実装完了後）
+## ビルドと Chrome への読み込み手順
 
 ```bash
 # 1. 依存パッケージのインストール（devDependencies のみ）

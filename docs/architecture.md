@@ -40,13 +40,14 @@ flowchart LR
 
 ## ビルドパイプライン設計
 
-Chrome MV3 の実行制約に対応するため、サードパーティの拡張機能ビルドプラグインには依存せず、`scripts/build.mjs` で Vite のプログラマティック `build()` API を 3 ターゲットに分けて呼び出します。
+Chrome MV3 の実行制約に対応するため、サードパーティの拡張機能ビルドプラグインには依存せず、`scripts/build.mjs` で Vite のプログラマティック `build()` API を 4 ターゲットに分けて呼び出します。
 
-1. **Popup UI**: `src/popup/index.html` → `dist/popup/`（通常の Vite Web アプリビルド）
-2. **Background Service Worker**: `src/background/index.ts` → `dist/background.js`（単一 ESM バンドル、`inlineDynamicImports: true`）
-3. **Content Script**: `src/content/index.ts` → `dist/content.js`（単一 IIFE バンドル、`inlineDynamicImports: true`、**`import` 文を含まないこと**）
-4. **静的アセット・生成物**:
-   - `public/manifest.json` → `dist/manifest.json`
+1. **Popup UI**: `src/popup/index.html` → `dist/popup/`（通常の Vite Web アプリビルド、`base: './'`）
+2. **遮断ログ詳細ページ**: `src/logs/index.html` → `dist/logs/`（通常の Vite Web アプリビルド、`base: './'`、拡張内部ページのみ）
+3. **Background Service Worker**: `src/background/index.ts` → `dist/background.js`（単一 ESM バンドル、`codeSplitting: false`）
+4. **Content Script**: `src/content/index.ts` → `dist/content.js`（単一 IIFE バンドル、**`import` 文を含まないこと**）
+5. **静的アセット・生成物**:
+   - `public/manifest.json`（`package.json` の `version` を自動同期）→ `dist/manifest.json`
    - `src/rules/networkDomains.ts` のルール定義をコンパイル・重複排除・スキーマ検証し、`dist/rules/ad_rules.json` を出力
    - `scripts/generateIcons.mjs` が Node 標準の `zlib` のみを使用して `icon16.png` / `icon48.png` / `icon128.png`（シールドモチーフ）を生成
 
@@ -71,7 +72,7 @@ totalBlockedCount: number
 ```
 - `chrome.storage.sync` の 1 分間書き込み回数制限を回避するため `local` に保存し、高頻度インクリメント時はスロットルして書き込みます。
 
-### 3. `chrome.storage.session` — タブ別統計 (`TabStats`)
+### 3. `chrome.storage.session` — タブ別統計・遮断ログ (`TabStats`)
 ```ts
 export interface TabStats {
   tabId: number;
@@ -79,9 +80,12 @@ export interface TabStats {
   hostname: string | null;
   networkBlocked: number;
   cosmeticHidden: number;
+  navigationTime: number;
+  networkLogs: NetworkBlockLogEntry[];     // 上限 100 件（新しい順・クエリ除外済み）
+  cosmeticDetails: CosmeticBlockDetail[];  // 上限 50 件（件数降順）
 }
 ```
-- Service Worker が非アクティブでメモリが破棄されてもタブ単位の計測値を保持するため `session` を使用します。
+- Service Worker が非アクティブでメモリが破棄されてもタブ単位の計測値・遮断ログを保持するため `session` を使用します。
 
 ---
 
@@ -91,12 +95,13 @@ Popup / Content Script / Background 間の通信には型安全なメッセー�
 
 | メッセージ種別 | 送信元 → 送信先 | 役割 |
 | --- | --- | --- |
-| `GET_POPUP_STATE` | Popup → Background | 現在タブのドメイン、許可状態、ブロック内訳、累計数、許可リストを取得 |
+| `GET_POPUP_STATE` | Popup → Background | 現在タブのドメイン、許可状態、ブロック内訳、主な遮断項目プレビュー、累計数、許可リストを取得 |
+| `GET_TAB_BLOCK_LOGS` | Logs / Popup → Background | 指定タブ（または対象タブ）の通信ブロックログ・非表示セレクタ詳細・タブ一覧を取得 |
 | `SET_GLOBAL_ENABLED` | Popup → Background | 全体 ON / OFF を切り替え、DNR と全タブの Content Script へ反映 |
 | `TOGGLE_ALLOWLIST` | Popup → Background | 指定ドメインをホワイトリストへ追加・削除し、DNR と該当タブへ反映 |
 | `REMOVE_ALLOWLIST_DOMAIN` | Popup → Background | 許可リスト一覧から指定ドメインを削除 |
 | `RESET_TOTAL_COUNT` | Popup → Background | 累計ブロック数を 0 にリセット |
-| `REPORT_COSMETIC_COUNT` | Content → Background | ページ上で非表示にした広告枠数を報告し、タブ統計とバッジを更新 |
+| `REPORT_COSMETIC_COUNT` | Content → Background | ページ上で非表示にした広告枠総数およびセレクタ別内訳（`details`）を報告し、タブ統計とバッジを更新 |
 | `APPLY_CONTENT_STATE` | Background → Content | 設定変更時にアクティブ／対象タブのコスメティック CSS を即時適用・解除 |
 
 ---

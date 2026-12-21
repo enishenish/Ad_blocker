@@ -11,53 +11,60 @@
 
 ## マイルストーン一覧
 
-### Milestone 1: プロジェクト基盤・ビルドパイプライン構築
-- `package.json`（`build`, `typecheck`, `test` スクリプト、および `typescript`, `vite`, `vitest`, `@types/chrome`, `@types/node` のみ `devDependencies` として定義）
+### Milestone 1: プロジェクト基盤・ビルドパイプライン構築（完了）
+- `package.json`（`build`, `typecheck`, `test`, `test:e2e`, `check` スクリプト、`devDependencies` のみ）
 - `tsconfig.json`（`strict: true`, `ES2022`, `Bundler`）
-- `vitest.config.ts`（Node 環境テスト設定）
+- `vitest.config.ts` / `playwright.config.ts` / `.github/workflows/ci.yml`
 - `public/manifest.json`（Manifest V3 定義）
 - `scripts/generateIcons.mjs`（Node 標準 `zlib` のみで 16 / 48 / 128px シールドアイコン PNG 生成）
-- `scripts/build.mjs`（Vite 3 ターゲットビルド + DNR ルール JSON 生成・検証 + マニフェスト/アイコン出力）
+- `scripts/build.mjs`（Vite ビルド + バージョン同期 + DNR ルール JSON 生成・検証 + アイコン出力）
 
-### Milestone 2: 共有ロジック・内蔵フィルタルール実装
-- `src/shared/types.ts`（設定、統計、メッセージ型定義）
-- `src/shared/domain.ts`（`extractHostname`, `normalizeDomain`, `isHostAllowlisted`, `isSupportedPageUrl`）
+### Milestone 2: 共有ロジック・内蔵フィルタルール実装（完了）
+- `src/shared/types.ts`（設定、統計、遮断ログ、方向別メッセージ型定義）
+- `src/shared/domain.ts`（`extractHostname`, `normalizeDomain`, `isValidDomain`, `isHostAllowlisted`, `isSupportedPageUrl`, `sanitizeBlockedUrl`）
 - `src/shared/storage.ts`（`sync` / `local` / `session` ストレージの型安全ラッパー）
-- `src/rules/networkDomains.ts`（厳選海外・日本広告ドメイン・トラッカー定義と `buildDnrRules()`）
+- `src/rules/networkDomains.ts`（厳選海外・日本広告ドメイン・トラッカー定義、`buildDnrRules()`, `validateDnrRules()`, ルールメタデータ参照）
 - `src/rules/cosmeticSelectors.ts`（`GENERIC_COSMETIC_SELECTORS`, `SITE_SPECIFIC_SELECTORS`, `getCosmeticSelectorsForHost()`）
 
-### Milestone 3: Background Service Worker・Content Script 実装
+### Milestone 3: Background Service Worker・Content Script 実装（完了）
 - `src/background/dnrManager.ts`（`syncDnrRules()`, `buildAllowlistDynamicRules()`）
-- `src/background/index.ts`（初期化、DNR マッチ計測・フォールバック、タブ監視、バッジ更新、メッセージハンドラ）
-- `src/content/index.ts`（`document_start` CSS 注入、スロットル付き `MutationObserver` 計測、`APPLY_CONTENT_STATE` 即時反映）
+- `src/background/controller.ts`（DI 対応コントローラ、認可・入力検証・タブ単位直列化キュー・遮断ログ保持・`getMatchedRules` フォールバック）
+- `src/background/index.ts`（Chrome イベント購読アダプタ）
+- `src/content/index.ts`（`document_start` CSS 注入、250ms デバウンス `MutationObserver` 計測、セレクタ別内訳報告、`APPLY_CONTENT_STATE` 即時反映）
 
-### Milestone 4: ポップアップ UI 実装
+### Milestone 4: ポップアップ UI 実装（完了）
 - `src/popup/index.html`（320px 幅の日本語 UI 構造）
 - `src/popup/style.css`（モダンで視認性の高いスタイル）
 - `src/popup/main.ts`（状態ロード、全体 ON/OFF、現在サイトの許可トグル、再読み込みボタン、統計・リセット、許可サイト一覧管理）
 
-### Milestone 5: 自動テスト・手動検証
-- `tests/domain.test.ts`（ドメイン抽出・正規化・ホワイトリスト判定テスト）
-- `tests/rules.test.ts`（DNR ルール生成・スキーマ検証・セレクタ取得テスト）
-- `tests/dnrManager.test.ts`（Chrome API モックを用いた DNR 同期テスト）
+### Milestone 5: 自動テスト・CI 基盤整備（完了）
+- `tests/domain.test.ts` / `tests/rules.test.ts` / `tests/dnrManager.test.ts` / `tests/background.test.ts`
+- `tests/content.test.ts` / `tests/popup.test.ts` / `tests/buildOutput.test.ts`
+- `tests/e2e/extension.spec.ts`（Playwright 実 Chromium E2E テスト）
+
+### Milestone 6: 遮断ログ可視化 & ドキュメント整備（完了）
+- `src/rules/networkDomains.ts`: ルール ID → カテゴリ・ラベルのメタデータ参照関数追加
+- `src/popup/`: 「遮断された項目」コンパクトプレビューと「詳細ログを開く」ボタン追加
+- `src/logs/`: 別タブの遮断ログ詳細ページ（通信ブロックログ・非表示セレクタ内訳・カテゴリフィルタ・検索・タブ切替）追加
+- `tests/logs.test.ts` および各レイヤーのテスト・E2E 検証追加
+- `README.md` / `AGENTS.md` / `docs/*.md` の表現・ディレクトリ構成を実装済み状態に統一
 
 ---
 
 ## 検証計画
 
 ### 自動テスト＆ビルド検証
-実装完了後、以下のコマンドをすべて実行して成功を確認します。
+変更後は以下のコマンドを実行して成功を確認します。
 
 ```bash
-npm run typecheck
-npm test
-npm run build
+npm run check
+npm run test:e2e
 ```
 
 確認ポイント:
-1. `npm run typecheck` で TypeScript の型エラーが 0 件であること。
-2. `npm test` で Vitest の全ユニットテストがパスすること。
-3. `npm run build` により `dist/` に一式が出力され、`dist/content.js` に `import ` 文が含まれないこと、かつ `dist/rules/ad_rules.json` が有効な JSON ルール配列であること。
+1. `npm run check`（`typecheck`・`build`・`test`）がすべてエラー 0 件で成功すること。
+2. `dist/content.js` に `import ` 文が含まれないこと、`dist/rules/ad_rules.json` が有効な JSON ルール配列であること、および `dist/logs/index.html` が出力されること。
+3. `npm run test:e2e` で実 Chromium 拡張 E2E（通信遮断・広告枠非表示・ポップアップ連動・遮断ログ詳細表示/フィルタ）がパスすること。
 
 ### Chrome での手動確認チェックリスト
 1. Chrome で `chrome://extensions/` を開き、右上の「デベロッパーモード」を ON にする。

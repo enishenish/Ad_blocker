@@ -30,6 +30,7 @@
 ```mermaid
 flowchart LR
     Popup["Popup UI (src/popup)"] <-->|"PopupToBackgroundMessage"| BG["Background Controller (src/background/controller.ts)"]
+    Logs["Logs Page (src/logs)"] <-->|"GET_TAB_BLOCK_LOGS"| BG
     BG -->|"updateEnabledRulesets / updateDynamicRules"| DNR["Chrome DNR Engine"]
     DNR -->|"ad_rules.json (106 rules)"| Net["Network Requests"]
     DNR -->|"onRuleMatchedDebug / getMatchedRules"| BG
@@ -44,32 +45,34 @@ flowchart LR
 | レイヤー | パス | 主な責務 |
 | --- | --- | --- |
 | マニフェスト | [manifest.json](../public/manifest.json) | MV3 権限、`ad_rules` ルールセット、Service Worker / Content Script / Popup 定義 |
-| ビルド基盤 | [build.mjs](../scripts/build.mjs) | Vite 8 による 3 ターゲットビルド、DNR ルール JSON 生成・検証、不変条件チェック |
+| ビルド基盤 | [build.mjs](../scripts/build.mjs) | Vite 8 による 4 ターゲットビルド、DNR ルール JSON 生成・検証、不変条件チェック |
 | アイコン生成 | [generateIcons.mjs](../scripts/generateIcons.mjs) | Node 標準 `zlib` のみを用いた 16 / 48 / 128px RGBA PNG アイコン生成 |
-| 共有型・ドメイン | [types.ts](../src/shared/types.ts), [domain.ts](../src/shared/domain.ts) | 設定/統計/方向別メッセージ型、URL 解析、ドメイン正規化・妥当性検証・許可判定 |
+| 共有型・ドメイン | [types.ts](../src/shared/types.ts), [domain.ts](../src/shared/domain.ts) | 設定/統計/遮断ログ/方向別メッセージ型、URL 解析・クエリ除外、ドメイン正規化・妥当性検証・許可判定 |
 | ストレージ | [storage.ts](../src/shared/storage.ts) | `sync` / `local` / `session` ストレージの型安全ラッパー |
-| フィルタルール | [networkDomains.ts](../src/rules/networkDomains.ts), [cosmeticSelectors.ts](../src/rules/cosmeticSelectors.ts) | 106 件のネットワークブロックルール生成・検証、汎用＆サイト別コスメティックセレクタ |
-| バックグラウンド | [index.ts](../src/background/index.ts), [controller.ts](../src/background/controller.ts), [dnrManager.ts](../src/background/dnrManager.ts) | Chrome イベント結線、認可/検証/キュー付き状態管理、DNR 静的＆動的ルール同期 |
-| コンテンツ | [index.ts](../src/content/index.ts) | `document_start` CSS 注入、250ms デバウンス `MutationObserver` 計測、即時反映 |
-| ポップアップ UI | [index.html](../src/popup/index.html), [style.css](../src/popup/style.css), [main.ts](../src/popup/main.ts) | 320px 日本語 UI、ON/OFF・サイト許可・統計表示・再読み込み案内・エラー表示 |
+| フィルタルール | [networkDomains.ts](../src/rules/networkDomains.ts), [cosmeticSelectors.ts](../src/rules/cosmeticSelectors.ts) | 106 件のネットワークブロックルール生成・検証・メタデータ参照、汎用＆サイト別コスメティックセレクタ |
+| バックグラウンド | [index.ts](../src/background/index.ts), [controller.ts](../src/background/controller.ts), [dnrManager.ts](../src/background/dnrManager.ts) | Chrome イベント結線、認可/検証/キュー付き状態管理、遮断ログ記録、DNR 静的＆動的ルール同期 |
+| コンテンツ | [index.ts](../src/content/index.ts) | `document_start` CSS 注入、250ms デバウンス `MutationObserver` 計測、セレクタ別詳細報告、即時反映 |
+| ポップアップ UI | [index.html](../src/popup/index.html), [style.css](../src/popup/style.css), [main.ts](../src/popup/main.ts) | 320px 日本語 UI、ON/OFF・サイト許可・統計/遮断項目プレビュー・再読み込み案内・エラー表示 |
+| 遮断ログ詳細 UI | [index.html](../src/logs/index.html), [style.css](../src/logs/style.css), [main.ts](../src/logs/main.ts) | 別タブの拡張内部ページ。タブ切替、カテゴリ絞り込み、キーワード検索、通信ログ＆セレクタ内訳表示 |
 | 自動テスト・CI | `tests/*.test.ts`, [extension.spec.ts](../tests/e2e/extension.spec.ts), [ci.yml](../.github/workflows/ci.yml) | Vitest ユニット/DOM/回帰/成果物テスト、Playwright 実 Chromium E2E、GitHub Actions |
 
 ---
 
 ## 3. ビルドパイプラインと Chrome MV3 バンドル制約の解決
 
-Chrome Manifest V3 はコンテキストごとに異なるモジュール実行仕様を持つため、サードパーティ製拡張ビルドプラグインに頼らず、[build.mjs](../scripts/build.mjs) が Vite 8 のプログラマティック `build()` API を 3 ターゲットに分けて制御しています。
+Chrome Manifest V3 はコンテキストごとに異なるモジュール実行仕様を持つため、サードパーティ製拡張ビルドプラグインに頼らず、[build.mjs](../scripts/build.mjs) が Vite 8 のプログラマティック `build()` API を 4 ターゲットに分けて制御しています。
 
 ```mermaid
 flowchart TD
     Start["npm run build (scripts/build.mjs)"] --> Clean["dist/ をクリーンアップ"]
     Clean --> Popup["1. Popup UI ビルド (root: src/popup, base: './') -> dist/popup/"]
-    Popup --> BG["2. Background ビルド (ESM, codeSplitting: false) -> dist/background.js"]
+    Popup --> Logs["1b. 遮断ログ詳細ページビルド (root: src/logs, base: './') -> dist/logs/"]
+    Logs --> BG["2. Background ビルド (ESM, codeSplitting: false) -> dist/background.js"]
     BG --> CS["3. Content Script ビルド (IIFE: SimpleAdBlockerContent) -> dist/content.js"]
     CS --> Manifest["4. public/manifest.json -> dist/manifest.json コピー"]
     Manifest --> Rules["5. networkDomains.ts 直接実行 -> buildDnrRules() & validateDnrRules() -> dist/rules/ad_rules.json"]
     Rules --> Icons["6. generateIcons.mjs -> dist/icons/icon{16,48,128}.png"]
-    Icons --> Verify["7. 不変条件チェック (content.js に import 文なし & ad_rules.json 非空配列)"]
+    Icons --> Verify["7. 不変条件チェック (content.js に import 文なし, ad_rules.json 非空配列, logs/index.html 実在)"]
 ```
 
 ### ターゲット別の技術的工夫
@@ -137,7 +140,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | `chrome.storage.sync` | `blockerSettings` | `BlockerSettings` (`enabled`, `allowlist`) | デバイス間同期対象。変更頻度が低く書き込みクォータに収まる |
 | `chrome.storage.local` | `totalBlockedCount` | `number` | `sync` の 1 分間書き込み上限を回避。**500ms スロットル**で加算をバッチ保存 |
-| `chrome.storage.session` | `tabStats:<tabId>` | `TabStats` (`url`, `hostname`, `networkBlocked`, `cosmeticHidden`, `navigationTime`) | Service Worker スリープ・再起動を跨いでタブ別統計を維持 |
+| `chrome.storage.session` | `tabStats:<tabId>` | `TabStats` (`url`, `hostname`, `networkBlocked`, `cosmeticHidden`, `navigationTime`, `networkLogs`, `cosmeticDetails`) | Service Worker スリープ・再起動を跨いでタブ別統計・遮断ログ（通信上限 100 件・非表示セレクタ上限 50 件）を維持 |
 
 ### タブ単位直列化キューによる Lost Update 防止
 広告の多いページでは `onRuleMatchedDebug` が短時間に並列発火します。各イベントが独立して `getTabStats → +1 → setTabStats` を非同期実行するとカウントが失われる（Lost Update）ため、`enqueueTabUpdate(tabId, task)` により同一 `tabId` に対する更新処理を Promise チェーンで直列化し、`tabs.onRemoved` で `deleteTabStats` とともにキュー参照を解放しています。
@@ -186,8 +189,8 @@ sequenceDiagram
 
 ### 方向別メッセージ型（Discriminated Union）
 [types.ts](../src/shared/types.ts) で送信方向ごとに型を分離しています。
-- **Popup → Background（`PopupToBackgroundMessage`）**: `GET_POPUP_STATE`, `SET_GLOBAL_ENABLED`, `TOGGLE_ALLOWLIST`, `REMOVE_ALLOWLIST_DOMAIN`, `RESET_TOTAL_COUNT`
-- **Content → Background（`ContentToBackgroundMessage`）**: `REPORT_COSMETIC_COUNT`
+- **Popup / Logs → Background（`PopupToBackgroundMessage`）**: `GET_POPUP_STATE`, `GET_TAB_BLOCK_LOGS`, `SET_GLOBAL_ENABLED`, `TOGGLE_ALLOWLIST`, `REMOVE_ALLOWLIST_DOMAIN`, `RESET_TOTAL_COUNT`
+- **Content → Background（`ContentToBackgroundMessage`）**: `REPORT_COSMETIC_COUNT`（`count`, 任意 `details`）
 - **Background → Content（`BackgroundToContentMessage`）**: `APPLY_CONTENT_STATE`
 
 ### セキュリティ境界と入力検証
@@ -208,13 +211,16 @@ sequenceDiagram
 
 ---
 
-## 7. ポップアップ UI 設計
+## 7. ポップアップ UI・遮断ログ詳細ページ設計
 
-[index.html](../src/popup/index.html)・[style.css](../src/popup/style.css)・[main.ts](../src/popup/main.ts) で 320px 幅の日本語 UI を提供します。
-
-- **保護状態の視覚化**: ヘッダーの `.is-disabled`（スレート）・`.is-allowlisted`（アンバー）・通常保護中（エメラルド）の 3 状態を切り替え、通信失敗時は `通信エラー` を表示してトグルを安全に無効化します。
-- **再読み込みバナー**: 全体 ON/OFF やサイト許可変更（親ドメイン削除を含む）時のみ `#reload-banner` を表示し、クリックで対象タブをリロードしてポップアップを閉じます。
-- **`?tabId=` クエリパラメータ対応**: `getRequestedTabId(window.location.search)` により、通常のツールバー起動時はアクティブタブを参照しつつ、E2E テスト時は任意の対象タブを明示的に指定してリアルな UI 操作を検証できます。
+- **ポップアップ UI**: [index.html](../src/popup/index.html)・[style.css](../src/popup/style.css)・[main.ts](../src/popup/main.ts) で 320px 幅の日本語 UI を提供します。
+  - **保護状態の視覚化**: ヘッダーの `.is-disabled`（スレート）・`.is-allowlisted`（アンバー）・通常保護中（エメラルド）の 3 状態を切り替え、通信失敗時は `通信エラー` を表示してトグルを安全に無効化します。
+  - **遮断された項目プレビュー**: 上位のブロックドメイン（カテゴリバッジ付き）および非表示セレクタをコンパクト表示し、「詳細ログを開く」ボタンから別タブで `logs/index.html?tabId=<id>` を開きます。
+  - **再読み込みバナー**: 全体 ON/OFF やサイト許可変更（親ドメイン削除を含む）時のみ `#reload-banner` を表示し、クリックで対象タブをリロードしてポップアップを閉じます。
+  - **`?tabId=` クエリパラメータ対応**: `getRequestedTabId(window.location.search)` により、通常のツールバー起動時はアクティブタブを参照しつつ、E2E テスト時は任意の対象タブを明示的に指定してリアルな UI 操作を検証できます。
+- **遮断ログ詳細ページ**: [index.html](../src/logs/index.html)・[style.css](../src/logs/style.css)・[main.ts](../src/logs/main.ts) で拡張内部ページ（`web_accessible_resources` 非公開）を提供します。
+  - 対象タブ切り替え・手動更新、カテゴリ絞り込み（海外広告 / 日本広告 / トラッカー / URLフィルタ / 広告枠非表示）、キーワード検索に対応し、プライバシー保護のため URL のクエリ文字列・ハッシュを除外して表示します。
+  - `onRuleMatchedDebug` が利用できない環境でも `getMatchedRules()` のルール ID からメタデータを復元し、フォールバック注意バナーを表示します。
 
 ---
 
@@ -222,13 +228,13 @@ sequenceDiagram
 
 | 層 | 実行コマンド | テスト対象・ファイル | 検証内容 |
 | --- | --- | --- | --- |
-| 第 1 層（ユニット） | `npm test` | [domain.test.ts](../tests/domain.test.ts), [dnrManager.test.ts](../tests/dnrManager.test.ts), [background.test.ts](../tests/background.test.ts) | ドメイン正規化/検証、DNR 同期、送信元認可、入力検証、並列カウント直列化 |
-| 第 1 層（誤検知・ルール） | `npm test` | [rules.test.ts](../tests/rules.test.ts) | DNR ルール整合性、主要正常サイト（`yimg.jp`, `google.com`, `yahoo.co.jp`, `github.com` 等）の非誤爆回帰 |
-| 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.ts](../tests/popup.test.ts) | `happy-dom` 上での CSS 注入/解除、計測、Popup UI 操作・再読み込みバナー |
-| 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイル実在、PNG マジックバイト、`content.js` の `import` ゼロ、`ad_rules.json` 検証 |
-| 第 2 層（ローカル一括） | `npm run check` | `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（7 テストファイル・20 テスト） |
+| 第 1 層（ユニット） | `npm test` | [domain.test.ts](../tests/domain.test.ts), [dnrManager.test.ts](../tests/dnrManager.test.ts), [background.test.ts](../tests/background.test.ts) | ドメイン正規化/検証、URL クエリ除外、DNR 同期、送信元認可、入力検証、並列カウント直列化、遮断ログ上限・フォールバック |
+| 第 1 層（誤検知・ルール） | `npm test` | [rules.test.ts](../tests/rules.test.ts) | DNR ルール整合性、ルールメタデータ参照、主要正常サイト（`yimg.jp`, `google.com`, `yahoo.co.jp`, `github.com` 等）の非誤爆回帰 |
+| 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.ts](../tests/popup.test.ts), [logs.test.ts](../tests/logs.test.ts) | `happy-dom` 上での CSS 注入/解除、セレクタ別計測、Popup UI 操作・プレビュー・ログページ表示/フィルタ/タブ切替 |
+| 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイルおよび `dist/logs/index.html` 実在、PNG マジックバイト、`content.js` の `import` ゼロ、`ad_rules.json` 検証 |
+| 第 2 層（ローカル一括） | `npm run check` | `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（8 テストファイル・26 テスト） |
 | 第 3 層（CI） | GitHub Actions | [ci.yml](../.github/workflows/ci.yml) | `main` への push / PR ごとに `npm run check` と E2E を自動実行 |
-| 第 4 層（実ブラウザ E2E） | `npm run test:e2e` | [extension.spec.ts](../tests/e2e/extension.spec.ts) | 実 Chromium に `dist/` を読み込み、ローカル HTTP サーバ上で `ERR_BLOCKED_BY_CLIENT`、広告枠非表示、Popup 操作連動を自動検証 |
+| 第 4 層（実ブラウザ E2E） | `npm run test:e2e` | [extension.spec.ts](../tests/e2e/extension.spec.ts) | 実 Chromium に `dist/` を読み込み、ローカル HTTP サーバ上で `ERR_BLOCKED_BY_CLIENT`、広告枠非表示、Popup 操作連動、遮断ログ詳細表示/クエリ除外/フィルタを自動検証 |
 
 ---
 

@@ -6,36 +6,40 @@
 
 - **名称**: Simple AdBlocker
 - **目的**: Chrome Manifest V3 準拠の軽量・実用的な広告ブロッカー拡張機能
-- **技術スタック**: TypeScript（`strict: true`）+ Vite + Vitest
+- **技術スタック**: TypeScript（`strict: true`）+ Vite + Vitest + happy-dom + Playwright
 - **ランタイム依存**: ゼロ（`devDependencies` のみ使用）
 - **対象 UI / ドキュメント言語**: 日本語
 
-## 予定ディレクトリ構成
+## ディレクトリ構成
 
 ```text
 adblocker/
+├── .github/workflows/ci.yml      # GitHub Actions CI
 ├── AGENTS.md                     # 本ファイル（開発規約・不変条件）
 ├── README.md                     # プロジェクト概要・ビルド・導入手順
 ├── docs/
 │   ├── architecture.md           # システム構成・MV3権限・メッセージング・ストレージ設計
 │   ├── filtering-policy.md       # 広告・トラッカールール・コスメティックフィルタ方針
-│   └── implementation-plan.md    # マイルストーン別の実装計画と検証チェックリスト
+│   ├── implementation-plan.md    # マイルストーン別の実装計画と検証チェックリスト
+│   └── technical-overview.md     # 技術全体像の詳細解説
 ├── package.json
+├── playwright.config.ts          # Playwright E2E テスト設定
 ├── tsconfig.json
 ├── vitest.config.ts
 ├── .gitignore
 ├── public/
 │   └── manifest.json             # Chrome Manifest V3 定義
 ├── scripts/
-│   ├── build.mjs                 # Vite 3ターゲットビルド + DNRルール生成 + アイコン生成
+│   ├── build.mjs                 # Vite 4ターゲットビルド + DNRルール生成 + アイコン生成
 │   └── generateIcons.mjs         # Node標準zlibによるPNGアイコン生成 (16/48/128px)
 ├── src/
-│   ├── shared/                   # 型定義・ドメイン判定・chrome.storageラッパー
-│   ├── rules/                    # DNRネットワークルール定義・コスメティックセレクタ
-│   ├── background/               # Service Worker・DNR同期・統計/バッジ管理
-│   ├── content/                  # document_start CSS注入・MutationObserver計測
-│   └── popup/                    # 320px幅のポップアップUI
-└── tests/                        # Vitest ユニットテスト
+│   ├── shared/                   # 型定義・ドメイン判定・URL無害化・chrome.storageラッパー
+│   ├── rules/                    # DNRネットワークルール定義・メタデータ・コスメティックセレクタ
+│   ├── background/               # Service Worker アダプタ・controller.ts・DNR同期・統計/バッジ管理
+│   ├── content/                  # document_start CSS注入・MutationObserver計測・セレクタ別詳細報告
+│   ├── popup/                    # 320px幅のポップアップUI
+│   └── logs/                     # 遮断ログ詳細ページ（別タブ拡張内部ページ）
+└── tests/                        # Vitest テスト + Playwright E2E (tests/e2e/)
 ```
 
 ## 設計上の不変条件（絶対に違反しないこと）
@@ -46,22 +50,22 @@ adblocker/
 2. **Background Service Worker の自己完結 ESM バンドル**
    - `dist/background.js` は `codeSplitting: false` を指定した単一 ESM バンドルとしてビルドすること。
 3. **メッセージ送信元の認可（Sender Authorization）**
-   - `chrome.runtime.onMessage` では `sender.id === chrome.runtime.id` を必ず検証し、設定変更・統計リセット等の管理系メッセージは `!sender.tab`（Popup 等の拡張内部ページのみ）に限定すること。
-3. **DNR ルールの単一ソース管理**
+   - `chrome.runtime.onMessage` では `sender.id === chrome.runtime.id` を必ず検証し、設定変更・ログ取得・統計リセット等の管理系メッセージは拡張内部ページ（`chrome-extension://<id>/`）のみに限定すること。
+4. **DNR ルールの単一ソース管理**
    - ネットワークブロックルールは `src/rules/networkDomains.ts` で TypeScript として管理し、ビルド時に重複排除・スキーマ検証を行って `dist/rules/ad_rules.json` を自動生成する。
    - `dist/` 配下の生成物は直接編集しない。
-4. **低誤検知（Low False-Positive）ポリシー**
+5. **低誤検知（Low False-Positive）ポリシー**
    - ネットワークブロックルールは原則 `domainType: "thirdParty"` を指定し、`main_frame` を除外して通常のページ遷移やファーストパーティ機能を壊さない。
    - コスメティックセレクタは `[class*="ad"]` のような広すぎる汎用指定を避け、広告枠固有の安全なセレクタのみを採用する。
-5. **Chrome Storage の用途分離（クォータ・ライフサイクル対策）**
+6. **Chrome Storage の用途分離（クォータ・ライフサイクル対策）**
    - `chrome.storage.sync`: ユーザー設定（`enabled`, `allowlist`）
    - `chrome.storage.local`: 累計ブロック数（`totalBlockedCount`、書き込みはスロットル制御）
-   - `chrome.storage.session`: タブごとの統計（`TabStats`、Service Worker スリープ復帰後も維持）
-6. **サイト別許可（ホワイトリスト）の DNR 動的ルール制約**
+   - `chrome.storage.session`: タブごとの統計・遮断ログ（`TabStats`、Service Worker スリープ復帰後も維持）
+7. **サイト別許可（ホワイトリスト）の DNR 動的ルール制約**
    - 許可ルールの `action.type` は `"allowAllRequests"`、`priority` は `1000`、`condition.requestDomains` は対象ドメイン配列とする。
    - Chrome MV3 の仕様上、`allowAllRequests` に指定できる `resourceTypes` は `["main_frame", "sub_frame"]` のみであるため、それ以外のタイプを含めないこと。
-7. **ブロック数・バッジ表示のフォールバック**
-   - 非パッケージ読み込み環境では `declarativeNetRequestFeedback`（`onRuleMatchedDebug` / `getMatchedRules`）でタブごとの正確な通信ブロック数を計測する。
+8. **ブロック数・バッジ表示のフォールバック**
+   - 非パッケージ読み込み環境では `declarativeNetRequestFeedback`（`onRuleMatchedDebug` / `getMatchedRules`）でタブごとの正確な通信ブロック数と遮断ログを計測する。
    - 当該 API が利用できない環境では、`chrome.declarativeNetRequest.setExtensionActionOptions({ displayActionCountAsBadgeText: true })` へフォールバックする設計を維持する。
 
 ## コーディング & テスト規約
@@ -70,7 +74,7 @@ adblocker/
 - **純粋関数の分離**: ドメイン正規化、ホワイトリスト判定、DNR ルール生成、許可ルール構築、コスメティックセレクタ解決は Chrome API に依存しない純粋関数として切り出し、Node 環境の Vitest で単体テストできるようにする。
 - **既存コメント・設計意図の保持**: 無関係なコメントやドキュメントを削除・改変しない。
 
-## 標準コマンドと完了条件（実装フェーズ以降）
+## 標準コマンドと完了条件
 
 実装・変更を行った際は、以下がすべて成功することを完了条件とする。
 
