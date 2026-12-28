@@ -6,7 +6,7 @@
 
 - **名称**: Simple AdBlocker
 - **目的**: Chrome Manifest V3 準拠の軽量・実用的な広告ブロッカー拡張機能
-- **技術スタック**: TypeScript（`strict: true`）+ Vite + Vitest + happy-dom + Playwright
+- **技術スタック**: TypeScript（`strict: true`）+ ESLint + Vite + Vitest + happy-dom + Playwright
 - **ランタイム依存**: ゼロ（`devDependencies` のみ使用）
 - **対象 UI / ドキュメント言語**: 日本語
 
@@ -22,6 +22,7 @@ adblocker/
 │   ├── filtering-policy.md       # 広告・トラッカールール・コスメティックフィルタ方針
 │   ├── implementation-plan.md    # マイルストーン別の実装計画と検証チェックリスト
 │   └── technical-overview.md     # 技術全体像の詳細解説
+├── eslint.config.mjs             # ESLint Flat Config（セキュリティルール含む）
 ├── package.json
 ├── playwright.config.ts          # Playwright E2E テスト設定
 ├── tsconfig.json
@@ -61,7 +62,7 @@ adblocker/
 6. **Chrome Storage の用途分離（クォータ・ライフサイクル対策）**
    - `chrome.storage.sync`: ユーザー設定（`enabled`, `allowlist`）
    - `chrome.storage.local`: 累計ブロック数（`totalBlockedCount`、書き込みはスロットル制御）
-   - `chrome.storage.session`: タブごとの統計・遮断ログ（`TabStats`、Service Worker スリープ復帰後も維持）
+   - `chrome.storage.session`: タブごとの統計・遮断ログ（`TabStats`）および DNR 同期失敗状態（`dnrSyncState`）— Service Worker スリープ復帰後も維持
 7. **サイト別許可（ホワイトリスト）の DNR 動的ルール制約**
    - 許可ルールの `action.type` は `"allowAllRequests"`、`priority` は `1000`、`condition.requestDomains` は対象ドメイン配列とする。
    - Chrome MV3 の仕様上、`allowAllRequests` に指定できる `resourceTypes` は `["main_frame", "sub_frame"]` のみであるため、それ以外のタイプを含めないこと。
@@ -79,7 +80,7 @@ adblocker/
 
 実装・変更を行った際は、以下がすべて成功することを完了条件とする。
 
-1. `npm run check` — `typecheck`・`build`・`test`（ユニット / DOM / 誤検知回帰 / ビルド成果物検証）が一括で成功すること
+1. `npm run check` — `lint`（ESLint セキュリティルール含む）・`typecheck`・`build`・`test`（ユニット / DOM / 誤検知回帰 / ビルド成果物検証）が一括で成功すること
 2. `npm run test:e2e` — Playwright による実 Chromium 拡張 E2E テストがパスすること（`dist/content.js` に `import ` 文が含まれないこと、かつ `dist/rules/ad_rules.json` が有効な JSON ルール配列であることも自動検証済み）
 
 ## ドキュメント索引

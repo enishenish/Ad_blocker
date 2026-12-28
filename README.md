@@ -18,7 +18,7 @@ TypeScript + Vite + Vitest を用いて構築し、ランタイム依存ライ�
 ## 技術スタック
 
 - **プラットフォーム**: Chrome Extension Manifest V3
-- **言語 / ビルド**: TypeScript (`strict: true`), Vite
+- **言語 / ビルド / Lint**: TypeScript (`strict: true`), Vite, ESLint (`eslint.config.mjs`)
 - **テスト**: Vitest, happy-dom, Playwright（実 Chromium E2E）
 - **ランタイム依存**: なし（`devDependencies` のみ）
 
@@ -34,6 +34,7 @@ adblocker/
 │   ├── filtering-policy.md       # 広告・トラッカールールおよび誤検知防止方針
 │   ├── implementation-plan.md    # マイルストーン別の実装計画と検証手順
 │   └── technical-overview.md     # 技術全体像の詳細解説
+├── eslint.config.mjs             # ESLint Flat Config（セキュリティルール含む）
 ├── playwright.config.ts          # Playwright E2E テスト設定
 ├── public/manifest.json          # Chrome Manifest V3 マニフェスト
 ├── scripts/                      # ビルドスクリプト・PNGアイコン生成スクリプト
@@ -53,7 +54,7 @@ adblocker/
 # 1. 依存パッケージのインストール（devDependencies のみ）
 npm install
 
-# 2. 型チェック・ビルド・ユニット/DOM/成果物テストを一括実行
+# 2. Lint・型チェック・ビルド・ユニット/DOM/成果物テストを一括実行
 npm run check
 
 # 3. 実 Chromium での E2E テスト（初回のみ npx playwright install chromium が必要）

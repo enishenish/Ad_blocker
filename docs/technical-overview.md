@@ -140,7 +140,7 @@ flowchart TD
 | --- | --- | --- | --- |
 | `chrome.storage.sync` | `blockerSettings` | `BlockerSettings` (`enabled`, `allowlist`) | デバイス間同期対象。変更頻度が低く書き込みクォータに収まる |
 | `chrome.storage.local` | `totalBlockedCount` | `number` | `sync` の 1 分間書き込み上限を回避。**500ms スロットル**で加算をバッチ保存 |
-| `chrome.storage.session` | `tabStats:<tabId>` | `TabStats` (`url`, `hostname`, `networkBlocked`, `cosmeticHidden`, `navigationTime`, `networkLogs`, `cosmeticDetails`) | Service Worker スリープ・再起動を跨いでタブ別統計・遮断ログ（通信上限 100 件・非表示セレクタ上限 50 件）を維持 |
+| `chrome.storage.session` | `tabStats:<tabId>` / `dnrSyncState` | `TabStats` (`hostname`, `networkBlocked`, `cosmeticHidden`, `navigationTime`, `generation`, `documentId?`, `networkLogs`, `cosmeticDetails`) / `{ failed }` | Service Worker スリープ・再起動を跨いでタブ別統計・遮断ログ（16KB 予算）・DNR 未適用状態を維持 |
 
 ### タブ単位直列化キューによる Lost Update 防止
 広告の多いページでは `onRuleMatchedDebug` が短時間に並列発火します。各イベントが独立して `getTabStats → +1 → setTabStats` を非同期実行するとカウントが失われる（Lost Update）ため、`enqueueTabUpdate(tabId, task)` により同一 `tabId` に対する更新処理を Promise チェーンで直列化し、`tabs.onRemoved` で `deleteTabStats` とともにキュー参照を解放しています。
@@ -232,7 +232,7 @@ sequenceDiagram
 | 第 1 層（誤検知・ルール） | `npm test` | [rules.test.ts](../tests/rules.test.ts) | DNR ルール整合性、ルールメタデータ参照、主要正常サイト（`yimg.jp`, `google.com`, `yahoo.co.jp`, `github.com` 等）の非誤爆回帰 |
 | 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.ts](../tests/popup.test.ts), [logs.test.ts](../tests/logs.test.ts) | `happy-dom` 上での CSS 注入/解除、セレクタ別計測、Popup UI / ログページ表示・フィルタ・タブ切替・XSS 耐性・フォールバック/エラー状態 |
 | 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイルおよび `dist/logs/index.html` 実在、`web_accessible_resources` 非公開、PNG マジックバイト、`content.js` の `import` ゼロ、`ad_rules.json` 検証 |
-| 第 2 層（ローカル一括） | `npm run check` | `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（9 テストファイル・36 テスト） |
+| 第 2 層（ローカル一括） | `npm run check` | `lint` + `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（ESLint セキュリティルール + 9 テストファイル・39 テスト） |
 | 第 3 層（CI） | GitHub Actions | [ci.yml](../.github/workflows/ci.yml) | `main` への push / PR ごとに `npm run check` と E2E を自動実行 |
 | 第 4 層（実ブラウザ E2E） | `npm run test:e2e` | [extension.spec.ts](../tests/e2e/extension.spec.ts) | 実 Chromium に `dist/` を読み込み、ローカル HTTP サーバ上で `ERR_BLOCKED_BY_CLIENT`、広告枠非表示、Popup 操作連動、遮断ログ詳細表示/クエリ除外/フィルタを自動検証 |
 

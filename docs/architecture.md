@@ -72,7 +72,7 @@ totalBlockedCount: number
 ```
 - `chrome.storage.sync` の 1 分間書き込み回数制限を回避するため `local` に保存し、高頻度インクリメント時はスロットルして書き込みます。
 
-### 3. `chrome.storage.session` — タブ別統計・遮断ログ (`TabStats`)
+### 3. `chrome.storage.session` — タブ別統計・遮断ログ (`TabStats`) / DNR 同期状態 (`dnrSyncState`)
 ```ts
 export interface TabStats {
   tabId: number;
@@ -80,12 +80,14 @@ export interface TabStats {
   networkBlocked: number;
   cosmeticHidden: number;
   navigationTime: number;
-  generation: number;                      // ナビゲーション世代（旧文書イベント破棄用）
+  generation: number;                      // ナビゲーション世代（SW 復帰時は維持・実遷移時のみ更新）
+  documentId?: string;                     // 同一ホスト内遷移時の旧文書イベント破棄用
   networkLogs: NetworkBlockLogEntry[];     // 上限 100 件（新しい順・ホストのみに無害化）
   cosmeticDetails: CosmeticBlockDetail[];  // 上限 50 件（件数降順）
 }
 ```
-- Service Worker が非アクティブでメモリが破棄されてもタブ単位の計測値・遮断ログを保持するため `session` を使用します。
+- Service Worker が非アクティブでメモリが破棄されてもタブ単位の計測値・遮断ログを維持するため `session` を使用します。
+- `dnrSyncState`（`{ failed: boolean }`）も `session` に保存し、SW 復帰後の初回応答前に再照合・再試行します。
 
 ---
 
