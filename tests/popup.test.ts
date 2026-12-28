@@ -19,11 +19,11 @@ function loadPopupBody(): void {
 function createState(overrides?: Partial<PopupState>): PopupState {
   return {
     enabled: true,
+    dnrSyncFailed: false,
     allowlist: ['example.com'],
     totalBlockedCount: 42,
     currentTab: {
       tabId: 7,
-      url: 'https://news.example.com/article',
       hostname: 'news.example.com',
       supported: true,
       allowlisted: true,
@@ -74,6 +74,7 @@ describe('popup UI', () => {
 
     expect(sendMessage).toHaveBeenCalledWith({ type: 'GET_POPUP_STATE', tabId: 7 });
     expect(document.getElementById('status-badge')?.textContent).toBe('このサイトを許可中');
+    expect(document.getElementById('site-hint')?.textContent).toContain('サブドメイン含む');
     expect(document.getElementById('current-domain')?.textContent).toBe('news.example.com');
     expect(document.getElementById('page-blocked-total')?.textContent).toBe('5');
     expect(document.getElementById('total-blocked-count')?.textContent).toBe('42');
@@ -87,7 +88,6 @@ describe('popup UI', () => {
       });
     });
 
-    // Removing parent domain "example.com" while viewing "news.example.com" shows reload banner
     const removeBtn = document.querySelector<HTMLButtonElement>('.remove-btn');
     expect(removeBtn).not.toBeNull();
     removeBtn?.click();
@@ -97,7 +97,7 @@ describe('popup UI', () => {
     expect(document.getElementById('reload-banner')?.classList.contains('hidden')).toBe(false);
   });
 
-  it('escapes untrusted strings against XSS and renders fallback/unsupported states', async () => {
+  it('escapes untrusted strings against XSS and renders fallback, sync-failed, and unsupported states', async () => {
     loadPopupBody();
     const xssPayload = '<img src=x onerror=alert(1)><script>alert(1)</script>';
 
@@ -105,10 +105,10 @@ describe('popup UI', () => {
       runtime: {
         sendMessage: vi.fn(async () =>
           createState({
+            dnrSyncFailed: true,
             allowlist: [xssPayload],
             currentTab: {
               tabId: 7,
-              url: 'https://example.com/',
               hostname: xssPayload,
               supported: true,
               allowlisted: false,
@@ -129,17 +129,16 @@ describe('popup UI', () => {
 
     expect(document.querySelectorAll('img')).toHaveLength(0);
     expect(document.querySelectorAll('script')).toHaveLength(0);
+    expect(document.getElementById('status-badge')?.textContent).toBe('ルール未適用');
     expect(document.getElementById('current-domain')?.textContent).toBe(xssPayload);
     expect(document.getElementById('allowlist-items')?.textContent).toContain(xssPayload);
 
-    // Fallback text when detailed logging is unavailable and no preview items exist
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: vi.fn(async () =>
           createState({
             currentTab: {
               tabId: 7,
-              url: 'https://example.com/',
               hostname: 'example.com',
               supported: true,
               allowlisted: false,
@@ -162,14 +161,12 @@ describe('popup UI', () => {
       '詳細ログの取得が制限されています',
     );
 
-    // Unsupported page state
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: vi.fn(async () =>
           createState({
             currentTab: {
               tabId: null,
-              url: 'chrome://extensions/',
               hostname: null,
               supported: false,
               allowlisted: false,

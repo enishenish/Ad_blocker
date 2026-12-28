@@ -1,4 +1,5 @@
 import {
+  configureTrustedStorageAccess,
   deleteTabStats,
   getSettings,
   getTabStats,
@@ -37,12 +38,18 @@ const controller = createBackgroundController({
   setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
 });
 
+void configureTrustedStorageAccess();
+
 chrome.runtime.onInstalled.addListener(() => {
-  void controller.initialize();
+  void configureTrustedStorageAccess().then(() => controller.initialize());
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void controller.initialize();
+  void configureTrustedStorageAccess().then(() => controller.initialize());
+});
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  void controller.handleStorageChanged(changes, areaName);
 });
 
 if (chrome.declarativeNetRequest.onRuleMatchedDebug) {
@@ -65,7 +72,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     return;
   }
   const url = changeInfo.url ?? tab.url ?? '';
-  void controller.handleTabUpdated(tabId, url);
+  void controller.handleTabUpdated(tabId, url, Boolean(tab.incognito));
 });
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {

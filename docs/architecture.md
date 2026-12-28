@@ -27,11 +27,11 @@ flowchart LR
 
 | 項目 | 設定値 | 用途・理由 |
 | --- | --- | --- |
+| `incognito` | `"not_allowed"` | 通常環境とシークレット環境の統計・設定の混入を防止 |
 | `permissions` | `declarativeNetRequest` | 静的ルールセットおよびサイト許可用の動的ルール制御 |
 | `permissions` | `declarativeNetRequestFeedback` | 非パッケージ読み込み環境でのタブ別マッチ数・バッジ計測 |
-| `permissions` | `storage` | 設定・累計カウント・タブ別統計の永続化 |
-| `permissions` | `tabs` | アクティブタブ取得、URL 判定、バッジ更新、コンテンツへの状態通知 |
-| `host_permissions` | `<all_urls>` | 全 HTTP/HTTPS サイトでのネットワークルール適用とホワイトリスト制御 |
+| `permissions` | `storage` | 設定・累計カウント・タブ別統計の永続化（`TRUSTED_CONTEXTS` 限定） |
+| `host_permissions` | `http://*/*`, `https://*/*` | HTTP/HTTPS サイトでのネットワークルール適用とホワイトリスト制御 |
 | `declarative_net_request` | `ad_rules` (`rules/ad_rules.json`) | ビルド時に生成・検証される静的 DNR ルールセット |
 | `background` | `service_worker: "background.js"`, `type: "module"` | 単一 ESM バンドルとして動作 |
 | `content_scripts` | `matches: ["http://*/*", "https://*/*"]`, `js: ["content.js"]`, `run_at: "document_start"` | ページ描画前に広告枠 CSS を注入 |
@@ -76,12 +76,12 @@ totalBlockedCount: number
 ```ts
 export interface TabStats {
   tabId: number;
-  url: string;
-  hostname: string | null;
+  hostname: string | null;                 // 完全 URL は保持しない
   networkBlocked: number;
   cosmeticHidden: number;
   navigationTime: number;
-  networkLogs: NetworkBlockLogEntry[];     // 上限 100 件（新しい順・クエリ除外済み）
+  generation: number;                      // ナビゲーション世代（旧文書イベント破棄用）
+  networkLogs: NetworkBlockLogEntry[];     // 上限 100 件（新しい順・ホストのみに無害化）
   cosmeticDetails: CosmeticBlockDetail[];  // 上限 50 件（件数降順）
 }
 ```
@@ -101,8 +101,9 @@ Popup / Content Script / Background 間の通信には型安全なメッセー�
 | `TOGGLE_ALLOWLIST` | Popup → Background | 指定ドメインをホワイトリストへ追加・削除し、DNR と該当タブへ反映 |
 | `REMOVE_ALLOWLIST_DOMAIN` | Popup → Background | 許可リスト一覧から指定ドメインを削除 |
 | `RESET_TOTAL_COUNT` | Popup → Background | 累計ブロック数を 0 にリセット |
+| `GET_CONTENT_STATE` | Content → Background | 当該タブで広告枠を非表示にすべきか（`{ shouldHide }`）のみ取得（許可リスト全体は非配布） |
 | `REPORT_COSMETIC_COUNT` | Content → Background | ページ上で非表示にした広告枠総数およびセレクタ別内訳（`details`）を報告し、タブ統計とバッジを更新 |
-| `APPLY_CONTENT_STATE` | Background → Content | 設定変更時にアクティブ／対象タブのコスメティック CSS を即時適用・解除 |
+| `APPLY_CONTENT_STATE` | Background → Content | 設定変更時にアクティブ／対象タブへ `{ shouldHide }` を通知し、コスメティック CSS を即時適用・解除 |
 
 ---
 

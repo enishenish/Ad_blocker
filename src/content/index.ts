@@ -1,13 +1,14 @@
 import { buildCosmeticCss, getCosmeticSelectorsForHost } from '../rules/cosmeticSelectors.js';
-import { extractHostname, isHostAllowlisted } from '../shared/domain.js';
-import { getSettings } from '../shared/storage.js';
+import { extractHostname } from '../shared/domain.js';
 import {
+  ContentStateResponse,
   CosmeticBlockDetail,
   MAX_COSMETIC_DETAILS_PER_TAB,
   RuntimeMessage,
 } from '../shared/types.js';
 
 export const STYLE_ELEMENT_ID = 'simple-adblocker-cosmetic';
+export const MAX_STYLE_REINJECTIONS = 5;
 
 export function countMatchingElements(doc: Document, selectors: readonly string[]): number {
   if (!doc.documentElement || selectors.length === 0) {
@@ -68,14 +69,16 @@ export function createCosmeticController(
 ) {
   let observer: MutationObserver | null = null;
   let countTimer: ReturnType<typeof setTimeout> | null = null;
+  let injectedStyleEl: HTMLStyleElement | null = null;
+  let reinjectionCount = 0;
   let lastReportedSignature = '';
   let lastReportedCount = -1;
   let isCurrentlyActive = false;
 
   function removeCosmeticStyle(): void {
-    const existing = doc.getElementById(STYLE_ELEMENT_ID);
-    if (existing) {
-      existing.remove();
+    if (injectedStyleEl) {
+      injectedStyleEl.remove();
+      injectedStyleEl = null;
     }
   }
 
@@ -85,17 +88,24 @@ export function createCosmeticController(
       return;
     }
 
-    let styleEl = doc.getElementById(STYLE_ELEMENT_ID) as HTMLStyleElement | null;
-    if (!styleEl) {
-      styleEl = doc.createElement('style');
-      styleEl.id = STYLE_ELEMENT_ID;
+    if (!injectedStyleEl) {
+      const el = doc.createElement('style');
+      el.setAttribute('data-simple-adblocker', 'cosmetic');
+      if (!doc.getElementById(STYLE_ELEMENT_ID)) {
+        el.id = STYLE_ELEMENT_ID;
+      }
+      injectedStyleEl = el;
+    }
+
+    if (injectedStyleEl.textContent !== css) {
+      injectedStyleEl.textContent = css;
+    }
+
+    if (!injectedStyleEl.isConnected) {
       const parent = doc.head ?? doc.documentElement;
       if (parent) {
-        parent.appendChild(styleEl);
+        parent.appendChild(injectedStyleEl);
       }
-    }
-    if (styleEl.textContent !== css) {
-      styleEl.textContent = css;
     }
   }
 
@@ -139,6 +149,12 @@ export function createCosmeticController(
       return;
     }
     observer = new MutationObserver(() => {
+      if (isCurrentlyActive && injectedStyleEl && !injectedStyleEl.isConnected) {
+        if (reinjectionCount < MAX_STYLE_REINJECTIONS) {
+          reinjectionCount += 1;
+          injectCosmeticStyle(selectors);
+        }
+      }
       scheduleCountUpdate(selectors);
     });
     observer.observe(doc.documentElement, {
@@ -147,20 +163,21 @@ export function createCosmeticController(
     });
   }
 
-  function applyState(enabled: boolean, allowlist: readonly string[]): void {
-    const hostname = extractHostname(getHref());
-    const shouldHide = enabled && !isHostAllowlisted(hostname, allowlist);
+  function applyState(shouldHide: boolean): void {
     isCurrentlyActive = shouldHide;
 
     if (!shouldHide) {
       stopObserver();
       removeCosmeticStyle();
+      reinjectionCount = 0;
       if (lastReportedCount > 0) {
         emitCount(0, []);
       }
       return;
     }
 
+    reinjectionCount = 0;
+    const hostname = extractHostname(getHref());
     const selectors = getCosmeticSelectorsForHost(hostname);
     injectCosmeticStyle(selectors);
 
@@ -168,7 +185,7 @@ export function createCosmeticController(
       if (!isCurrentlyActive) {
         return;
       }
-      if (!doc.getElementById(STYLE_ELEMENT_ID)) {
+      if (!injectedStyleEl || !injectedStyleEl.isConnected) {
         injectCosmeticStyle(selectors);
       }
       const { count, details } = collectCosmeticMatches(doc, selectors);
@@ -189,7 +206,7 @@ export function createCosmeticController(
   };
 }
 
-if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage && chrome.storage?.sync) {
+if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.onMessage) {
   const controller = createCosmeticController(
     document,
     () => window.location.href,
@@ -203,15 +220,30 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage && chrome.storage
     },
   );
 
-  chrome.runtime.onMessage.addListener((message: RuntimeMessage) => {
-    if (message?.type === 'APPLY_CONTENT_STATE') {
-      controller.applyState(message.enabled, message.allowlist);
+  chrome.runtime.onMessage.addListener((message: unknown, sender) => {
+    if (sender.id !== chrome.runtime.id) {
+      return;
+    }
+    if (
+      message &&
+      typeof message === 'object' &&
+      (message as RuntimeMessage).type === 'APPLY_CONTENT_STATE' &&
+      typeof (message as { shouldHide?: unknown }).shouldHide === 'boolean'
+    ) {
+      controller.applyState((message as { shouldHide: boolean }).shouldHide);
     }
   });
 
-  void getSettings()
-    .then((settings) => {
-      controller.applyState(settings.enabled, settings.allowlist);
-    })
-    .catch(() => undefined);
+  const initMessage: RuntimeMessage = { type: 'GET_CONTENT_STATE' };
+  try {
+    void (chrome.runtime.sendMessage(initMessage) as Promise<ContentStateResponse | undefined>)
+      .then((response) => {
+        if (response && typeof response.shouldHide === 'boolean') {
+          controller.applyState(response.shouldHide);
+        }
+      })
+      .catch(() => undefined);
+  } catch {
+    // Ignore when extension context is unavailable.
+  }
 }

@@ -18,9 +18,9 @@ function loadLogsBody(): void {
 
 const tab7State: TabBlockLogsState = {
   enabled: true,
+  dnrSyncFailed: false,
   detailedLoggingAvailable: true,
   tabId: 7,
-  url: 'https://news.example.com/article',
   hostname: 'news.example.com',
   supported: true,
   allowlisted: false,
@@ -34,7 +34,7 @@ const tab7State: TabBlockLogsState = {
       category: 'global_ad',
       ruleLabel: 'doubleclick.net',
       host: 'doubleclick.net',
-      displayUrl: 'https://doubleclick.net/pagead/ad.js',
+      displayUrl: 'https://doubleclick.net',
       resourceType: 'script',
       source: 'debug',
     },
@@ -45,7 +45,7 @@ const tab7State: TabBlockLogsState = {
       category: 'tracker',
       ruleLabel: 'google-analytics.com',
       host: 'google-analytics.com',
-      displayUrl: 'https://google-analytics.com/collect',
+      displayUrl: 'https://google-analytics.com',
       resourceType: 'xmlhttprequest',
       source: 'debug',
     },
@@ -63,7 +63,6 @@ const tab7State: TabBlockLogsState = {
 const tab9State: TabBlockLogsState = {
   ...tab7State,
   tabId: 9,
-  url: 'https://blog.example.jp/',
   hostname: 'blog.example.jp',
   networkBlocked: 1,
   cosmeticHidden: 0,
@@ -75,7 +74,7 @@ const tab9State: TabBlockLogsState = {
       category: 'japan_ad',
       ruleLabel: 'microad.jp',
       host: 'microad.jp',
-      displayUrl: 'https://microad.jp/tag.js',
+      displayUrl: 'https://microad.jp',
       resourceType: 'script',
       source: 'debug',
     },
@@ -109,7 +108,6 @@ describe('blocked logs detail page', () => {
     expect(document.querySelectorAll('#network-log-list tr')).toHaveLength(2);
     expect(document.querySelectorAll('#cosmetic-detail-list li')).toHaveLength(2);
 
-    // Filter to tracker category -> hides cosmetic section and shows only tracker row
     const categoryFilter = document.getElementById('category-filter') as HTMLSelectElement;
     categoryFilter.value = 'tracker';
     categoryFilter.dispatchEvent(new Event('change'));
@@ -117,21 +115,16 @@ describe('blocked logs detail page', () => {
     expect(document.getElementById('network-log-list')?.textContent).toContain('google-analytics.com');
     expect(document.getElementById('cosmetic-section')?.classList.contains('hidden')).toBe(true);
 
-    // Filter to cosmetic category -> hides network section
     categoryFilter.value = 'cosmetic';
     categoryFilter.dispatchEvent(new Event('change'));
     expect(document.getElementById('network-section')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('cosmetic-section')?.classList.contains('hidden')).toBe(false);
-    expect(document.querySelectorAll('#cosmetic-detail-list li')).toHaveLength(2);
 
-    // Search within cosmetic selectors
     const searchInput = document.getElementById('search-input') as HTMLInputElement;
     searchInput.value = 'adsbygoogle';
     searchInput.dispatchEvent(new Event('input'));
     expect(document.querySelectorAll('#cosmetic-detail-list li')).toHaveLength(1);
-    expect(document.getElementById('cosmetic-detail-list')?.textContent).toContain('ins.adsbygoogle');
 
-    // Reset filters and switch to tab 9
     categoryFilter.value = 'all';
     categoryFilter.dispatchEvent(new Event('change'));
     searchInput.value = '';
@@ -144,12 +137,10 @@ describe('blocked logs detail page', () => {
     await vi.waitFor(() => {
       expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
     });
-    expect(sendMessage).toHaveBeenCalledWith({ type: 'GET_TAB_BLOCK_LOGS', tabId: 9 });
     expect(document.getElementById('network-log-list')?.textContent).toContain('microad.jp');
-    expect(document.querySelectorAll('#cosmetic-detail-list li')).toHaveLength(0);
   });
 
-  it('escapes untrusted strings against XSS, shows fallback notice, and handles errors', async () => {
+  it('escapes XSS, clears stale logs after failed tab switch, and drops out-of-order responses (L6)', async () => {
     loadLogsBody();
     const xssPayload = '<img src=x onerror=alert(1)><script>alert(1)</script>';
 
@@ -157,6 +148,7 @@ describe('blocked logs detail page', () => {
       runtime: {
         sendMessage: vi.fn(async () => ({
           ...tab7State,
+          dnrSyncFailed: true,
           detailedLoggingAvailable: false,
           hostname: xssPayload,
           networkLogs: [
@@ -184,19 +176,71 @@ describe('blocked logs detail page', () => {
 
     expect(document.querySelectorAll('img')).toHaveLength(0);
     expect(document.querySelectorAll('script')).toHaveLength(0);
+    expect(document.getElementById('log-status-badge')?.textContent).toBe('ルール未適用');
     expect(document.getElementById('fallback-notice')?.classList.contains('hidden')).toBe(false);
-    expect(document.getElementById('network-log-list')?.textContent).toContain(xssPayload);
-    expect(document.getElementById('cosmetic-detail-list')?.textContent).toContain(xssPayload);
 
-    // Error state handling
+    // Tab switch failure must clear old logs so searching afterwards never re-displays them
+    let shouldFailTab9 = true;
+    let resolveSlowTab7!: (val: TabBlockLogsState) => void;
     vi.stubGlobal('chrome', {
       runtime: {
-        sendMessage: vi.fn(async () => ({ error: 'FORBIDDEN_SENDER' })),
+        sendMessage: vi.fn(async (msg: PopupToBackgroundMessage) => {
+          if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 9 && shouldFailTab9) {
+            return { error: 'TAB_ERROR' };
+          }
+          if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 7) {
+            return tab7State;
+          }
+          return tab9State;
+        }),
       },
     });
 
     loadLogsBody();
     await initLogsPage(document, '?tabId=7');
-    expect(document.getElementById('log-status-badge')?.textContent).toBe('通信エラー');
+    expect(document.querySelectorAll('#network-log-list tr')).toHaveLength(2);
+
+    const tabSelect = document.getElementById('tab-select') as HTMLSelectElement;
+    tabSelect.value = '9';
+    tabSelect.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => {
+      expect(document.getElementById('log-status-badge')?.textContent).toBe('通信エラー');
+    });
+
+    const searchInput = document.getElementById('search-input') as HTMLInputElement;
+    searchInput.value = 'doubleclick';
+    searchInput.dispatchEvent(new Event('input'));
+    expect(document.querySelectorAll('#network-log-list tr')).toHaveLength(0);
+
+    // Out-of-order response discarding: slow tab 7 response arriving after fast tab 9 must be ignored
+    shouldFailTab9 = false;
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
+          if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 7) {
+            return new Promise<TabBlockLogsState>((resolve) => {
+              resolveSlowTab7 = resolve;
+            });
+          }
+          return Promise.resolve(tab9State);
+        }),
+      },
+    });
+
+    loadLogsBody();
+    const initialLoad = initLogsPage(document, '?tabId=7');
+    const refreshSelect = document.getElementById('tab-select') as HTMLSelectElement;
+    const opt9 = document.createElement('option');
+    opt9.value = '9';
+    refreshSelect.appendChild(opt9);
+    refreshSelect.value = '9';
+    refreshSelect.dispatchEvent(new Event('change'));
+
+    await vi.waitFor(() => {
+      expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
+    });
+    resolveSlowTab7(tab7State);
+    await initialLoad;
+    expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
   });
 });

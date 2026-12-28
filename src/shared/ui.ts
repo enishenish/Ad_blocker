@@ -45,7 +45,14 @@ export function isErrorResponse(value: unknown): value is MessageErrorResponse {
   );
 }
 
-export function getProtectionStatusLabel(enabled: boolean, allowlisted: boolean): string {
+export function getProtectionStatusLabel(
+  enabled: boolean,
+  allowlisted: boolean,
+  dnrSyncFailed = false,
+): string {
+  if (dnrSyncFailed) {
+    return 'ルール未適用';
+  }
   if (!enabled) {
     return '停止中';
   }

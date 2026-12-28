@@ -50,7 +50,8 @@ adblocker/
 2. **Background Service Worker の自己完結 ESM バンドル**
    - `dist/background.js` は `codeSplitting: false` を指定した単一 ESM バンドルとしてビルドすること。
 3. **メッセージ送信元の認可（Sender Authorization）**
-   - `chrome.runtime.onMessage` では `sender.id === chrome.runtime.id` を必ず検証し、設定変更・ログ取得・統計リセット等の管理系メッセージは拡張内部ページ（`chrome-extension://<id>/`）のみに限定すること。
+   - `chrome.runtime.onMessage` では `sender.id === chrome.runtime.id` を必ず検証し、設定変更・ログ取得・統計リセット等の管理系メッセージは拡張内部ページ（`sender.url` が `chrome-extension://<id>/` で始まる送信元のみ）に限定すること。
+   - コンテンツスクリプト系メッセージ（`GET_CONTENT_STATE` / `REPORT_COSMETIC_COUNT`）は最上位 HTTP(S) フレーム・非シークレット・タブ URL 整合を検証すること。
 4. **DNR ルールの単一ソース管理**
    - ネットワークブロックルールは `src/rules/networkDomains.ts` で TypeScript として管理し、ビルド時に重複排除・スキーマ検証を行って `dist/rules/ad_rules.json` を自動生成する。
    - `dist/` 配下の生成物は直接編集しない。

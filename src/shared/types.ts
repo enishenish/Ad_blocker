@@ -4,6 +4,8 @@ export const STATIC_RULESET_ID = 'ad_rules';
 export const ALLOWLIST_RULE_ID_BASE = 100000;
 export const MAX_NETWORK_LOGS_PER_TAB = 100;
 export const MAX_COSMETIC_DETAILS_PER_TAB = 50;
+export const MAX_COSMETIC_COUNT = 10000;
+export const MAX_TAB_STATS_BYTES = 16384;
 
 export interface BlockerSettings {
   enabled: boolean;
@@ -47,22 +49,22 @@ export interface OpenTabOption {
 
 export interface TabStats {
   tabId: number;
-  url: string;
   hostname: string | null;
   networkBlocked: number;
   cosmeticHidden: number;
   navigationTime: number;
+  generation: number;
   networkLogs: NetworkBlockLogEntry[];
   cosmeticDetails: CosmeticBlockDetail[];
 }
 
 export interface PopupState {
   enabled: boolean;
+  dnrSyncFailed: boolean;
   allowlist: string[];
   totalBlockedCount: number;
   currentTab: {
     tabId: number | null;
-    url: string;
     hostname: string | null;
     supported: boolean;
     allowlisted: boolean;
@@ -76,9 +78,9 @@ export interface PopupState {
 
 export interface TabBlockLogsState {
   enabled: boolean;
+  dnrSyncFailed: boolean;
   detailedLoggingAvailable: boolean;
   tabId: number | null;
-  url: string;
   hostname: string | null;
   supported: boolean;
   allowlisted: boolean;
@@ -89,6 +91,10 @@ export interface TabBlockLogsState {
   openTabs: OpenTabOption[];
 }
 
+export interface ContentStateResponse {
+  shouldHide: boolean;
+}
+
 export type PopupToBackgroundMessage =
   | { type: 'GET_POPUP_STATE'; tabId?: number }
   | { type: 'GET_TAB_BLOCK_LOGS'; tabId?: number }
@@ -97,16 +103,13 @@ export type PopupToBackgroundMessage =
   | { type: 'REMOVE_ALLOWLIST_DOMAIN'; domain: string; tabId?: number }
   | { type: 'RESET_TOTAL_COUNT'; tabId?: number };
 
-export type ContentToBackgroundMessage = {
-  type: 'REPORT_COSMETIC_COUNT';
-  count: number;
-  details?: CosmeticBlockDetail[];
-};
+export type ContentToBackgroundMessage =
+  | { type: 'GET_CONTENT_STATE' }
+  | { type: 'REPORT_COSMETIC_COUNT'; count: number; details?: CosmeticBlockDetail[] };
 
 export type BackgroundToContentMessage = {
   type: 'APPLY_CONTENT_STATE';
-  enabled: boolean;
-  allowlist: string[];
+  shouldHide: boolean;
 };
 
 export type RuntimeMessage =

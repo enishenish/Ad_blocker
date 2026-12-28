@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BackgroundDeps, createBackgroundController } from '../src/background/controller.js';
+import { SETTINGS_KEY } from '../src/shared/storage.js';
 import {
   BlockerSettings,
+  ContentStateResponse,
+  MAX_COSMETIC_COUNT,
   MAX_NETWORK_LOGS_PER_TAB,
   PopupState,
   STATIC_RULESET_ID,
@@ -9,34 +12,48 @@ import {
   TabStats,
 } from '../src/shared/types.js';
 
+const EXT_ID = 'ext-id-123';
+const POPUP_SENDER = { id: EXT_ID, url: `chrome-extension://${EXT_ID}/popup/index.html` };
+const LOGS_SENDER = { id: EXT_ID, url: `chrome-extension://${EXT_ID}/logs/index.html` };
+const CONTENT_SENDER = {
+  id: EXT_ID,
+  frameId: 0,
+  url: 'https://news.example.com/article',
+  tab: { id: 1, url: 'https://news.example.com/article', incognito: false } as chrome.tabs.Tab,
+};
+
+function makeTab(id: number, url: string, overrides?: Partial<chrome.tabs.Tab>): chrome.tabs.Tab {
+  return {
+    id,
+    index: id - 1,
+    windowId: 1,
+    highlighted: true,
+    active: true,
+    pinned: false,
+    incognito: false,
+    selected: true,
+    discarded: false,
+    autoDiscardable: true,
+    frozen: false,
+    groupId: -1,
+    url,
+    ...overrides,
+  } as chrome.tabs.Tab;
+}
+
 function createHarness(initial?: {
   settings?: BlockerSettings;
   totalBlockedCount?: number;
   tabs?: chrome.tabs.Tab[];
+  hasFeedbackListener?: boolean;
 }) {
   let settings: BlockerSettings = initial?.settings ?? { enabled: true, allowlist: [] };
   let totalBlockedCount = initial?.totalBlockedCount ?? 0;
   const tabStatsMap = new Map<number, TabStats>();
-  const tabs: chrome.tabs.Tab[] = initial?.tabs ?? [
-    {
-      id: 1,
-      index: 0,
-      windowId: 1,
-      highlighted: true,
-      active: true,
-      pinned: false,
-      incognito: false,
-      selected: true,
-      discarded: false,
-      autoDiscardable: true,
-      frozen: false,
-      groupId: -1,
-      url: 'https://news.example.com/article',
-    } as chrome.tabs.Tab,
-  ];
+  const tabs: chrome.tabs.Tab[] = initial?.tabs ?? [makeTab(1, 'https://news.example.com/article')];
 
   const deps: BackgroundDeps = {
-    runtimeId: 'ext-id-123',
+    runtimeId: EXT_ID,
     getSettings: vi.fn(async () => ({ ...settings, allowlist: [...settings.allowlist] })),
     saveSettings: vi.fn(async (next) => {
       settings = { enabled: next.enabled, allowlist: [...next.allowlist].sort() };
@@ -57,7 +74,7 @@ function createHarness(initial?: {
       tabStatsMap.delete(tabId);
     }),
     syncDnrRules: vi.fn(async () => undefined),
-    hasFeedbackListener: () => true,
+    hasFeedbackListener: () => initial?.hasFeedbackListener ?? true,
     setExtensionActionOptions: vi.fn(async () => undefined),
     getTab: vi.fn(async (tabId) => tabs.find((t) => t.id === tabId) ?? null),
     queryTabs: vi.fn(async (query) =>
@@ -71,47 +88,73 @@ function createHarness(initial?: {
   return {
     controller: createBackgroundController(deps),
     deps,
+    tabs,
     getSettingsSync: () => settings,
+    setSettingsSync: (next: BlockerSettings) => {
+      settings = next;
+    },
+    getTotalBlockedSync: () => totalBlockedCount,
     getTabStatsSync: (tabId: number) => tabStatsMap.get(tabId),
   };
 }
 
 describe('background controller security and concurrency', () => {
-  it('rejects messages from unauthorized extension IDs', async () => {
+  it('rejects messages from unauthorized extension IDs and missing sender URLs', async () => {
     const { controller } = createHarness();
-    const res = await controller.handleRuntimeMessage(
-      { type: 'GET_POPUP_STATE' },
-      { id: 'other-extension-id' },
-    );
-    expect(res).toEqual({ error: 'UNAUTHORIZED_SENDER' });
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'GET_POPUP_STATE' },
+        { id: 'other-extension-id', url: `chrome-extension://${EXT_ID}/popup/index.html` },
+      ),
+    ).toEqual({ error: 'UNAUTHORIZED_SENDER' });
+
+    expect(
+      await controller.handleRuntimeMessage({ type: 'GET_POPUP_STATE' }, { id: EXT_ID }),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
   });
 
   it('forbids management messages originating from content script tabs', async () => {
     const { controller, getSettingsSync } = createHarness();
-    const tabSender = {
-      id: 'ext-id-123',
-      url: 'https://evil.example/',
-      tab: { id: 1, url: 'https://evil.example/' } as chrome.tabs.Tab,
-    };
 
     expect(
-      await controller.handleRuntimeMessage({ type: 'SET_GLOBAL_ENABLED', enabled: false }, tabSender),
+      await controller.handleRuntimeMessage(
+        { type: 'SET_GLOBAL_ENABLED', enabled: false },
+        CONTENT_SENDER,
+      ),
     ).toEqual({ error: 'FORBIDDEN_SENDER' });
     expect(
       await controller.handleRuntimeMessage(
         { type: 'TOGGLE_ALLOWLIST', domain: 'evil.example', allowlisted: true },
-        tabSender,
+        CONTENT_SENDER,
       ),
     ).toEqual({ error: 'FORBIDDEN_SENDER' });
     expect(getSettingsSync().enabled).toBe(true);
   });
 
-  it('validates cosmetic count reports from content scripts and rejects invalid domains', async () => {
+  it('returns only shouldHide to content scripts and never leaks the allowlist', async () => {
+    const { controller, deps } = createHarness({
+      settings: { enabled: true, allowlist: ['secret-site.example'] },
+    });
+
+    const res = (await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      CONTENT_SENDER,
+    )) as ContentStateResponse;
+    expect(res).toEqual({ shouldHide: true });
+    expect('allowlist' in res).toBe(false);
+
+    await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
+      POPUP_SENDER,
+    );
+    expect(deps.sendTabMessage).toHaveBeenCalledWith(1, {
+      type: 'APPLY_CONTENT_STATE',
+      shouldHide: false,
+    });
+  });
+
+  it('validates cosmetic count reports, selectors, sender frame, and rate limits', async () => {
     const { controller, getTabStatsSync } = createHarness();
-    const tabSender = {
-      id: 'ext-id-123',
-      tab: { id: 1, url: 'https://news.example.com/article' } as chrome.tabs.Tab,
-    };
 
     const ok = await controller.handleRuntimeMessage(
       {
@@ -122,7 +165,7 @@ describe('background controller security and concurrency', () => {
           { selector: '.ad-banner', count: 1 },
         ],
       },
-      tabSender,
+      CONTENT_SENDER,
     );
     expect(ok).toEqual({ ok: true });
     expect(getTabStatsSync(1)?.cosmeticHidden).toBe(4);
@@ -131,27 +174,83 @@ describe('background controller security and concurrency', () => {
       { selector: '.ad-banner', count: 1 },
     ]);
 
-    const badCount = await controller.handleRuntimeMessage(
-      { type: 'REPORT_COSMETIC_COUNT', count: Number.NaN },
-      tabSender,
-    );
-    expect(badCount).toEqual({ error: 'INVALID_PAYLOAD' });
+    // Missing frameId / mismatched URL / unsupported tab URL / subframe
+    const badSenders = [
+      { id: EXT_ID },
+      { id: EXT_ID, tab: makeTab(1, 'chrome://extensions/'), url: 'chrome://extensions/', frameId: 0 },
+      { id: EXT_ID, tab: makeTab(1, 'https://news.example.com/'), url: 'https://news.example.com/' },
+      { id: EXT_ID, tab: makeTab(1, 'https://news.example.com/'), url: 'https://other.example/', frameId: 0 },
+      { id: EXT_ID, tab: makeTab(1, 'https://news.example.com/'), url: 'https://news.example.com/', frameId: 2 },
+    ];
+    for (const sender of badSenders) {
+      expect(
+        await controller.handleRuntimeMessage({ type: 'REPORT_COSMETIC_COUNT', count: 1 }, sender),
+      ).toEqual({ error: 'FORBIDDEN_SENDER' });
+    }
 
-    const badDetails = await controller.handleRuntimeMessage(
-      {
-        type: 'REPORT_COSMETIC_COUNT',
-        count: 1,
-        details: [{ selector: '', count: 1 }],
-      },
-      tabSender,
-    );
-    expect(badDetails).toEqual({ error: 'INVALID_PAYLOAD' });
+    // Numeric & detail bounds
+    for (const badCount of [Number.NaN, -1, 1.5, MAX_COSMETIC_COUNT + 1]) {
+      expect(
+        await controller.handleRuntimeMessage(
+          { type: 'REPORT_COSMETIC_COUNT', count: badCount },
+          CONTENT_SENDER,
+        ),
+      ).toEqual({ error: 'INVALID_PAYLOAD' });
+    }
 
-    const badDomain = await controller.handleRuntimeMessage(
-      { type: 'TOGGLE_ALLOWLIST', domain: 'https://bad domain/path', allowlisted: true },
-      { id: 'ext-id-123' },
-    );
-    expect(badDomain).toEqual({ error: 'INVALID_PAYLOAD' });
+    const invalidDetailsList: unknown[] = [
+      'not-an-array',
+      [{ selector: 'ins.adsbygoogle', count: 0 }],
+      [{ selector: 'ins.adsbygoogle', count: -1 }],
+      [{ selector: 'ins.adsbygoogle', count: 1.5 }],
+      [{ selector: 'ins.adsbygoogle', count: 5 }], // exceeds total count=1
+      [{ selector: '.unknown-evil-selector', count: 1 }],
+      [{ selector: 'a'.repeat(201), count: 1 }],
+      [
+        { selector: 'ins.adsbygoogle', count: 1 },
+        { selector: 'ins.adsbygoogle', count: 1 },
+      ],
+      Array.from({ length: 201 }, (_, i) => ({ selector: `.ad-${i}`, count: 1 })),
+    ];
+    for (const details of invalidDetailsList) {
+      expect(
+        await controller.handleRuntimeMessage(
+          { type: 'REPORT_COSMETIC_COUNT', count: 1, details },
+          CONTENT_SENDER,
+        ),
+      ).toEqual({ error: 'INVALID_PAYLOAD' });
+    }
+    expect(
+      await controller.handleRuntimeMessage(
+        {
+          type: 'REPORT_COSMETIC_COUNT',
+          count: 0,
+          details: [{ selector: 'ins.adsbygoogle', count: 1 }],
+        },
+        CONTENT_SENDER,
+      ),
+    ).toEqual({ error: 'INVALID_PAYLOAD' });
+
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'TOGGLE_ALLOWLIST', domain: 'https://bad domain/path', allowlisted: true },
+        POPUP_SENDER,
+      ),
+    ).toEqual({ error: 'INVALID_PAYLOAD' });
+
+    // Rate limit enforcement
+    let sawRateLimited = false;
+    for (let i = 0; i < 35; i += 1) {
+      const res = await controller.handleRuntimeMessage(
+        { type: 'REPORT_COSMETIC_COUNT', count: 0 },
+        CONTENT_SENDER,
+      );
+      if ('error' in res && res.error === 'RATE_LIMITED') {
+        sawRateLimited = true;
+        break;
+      }
+    }
+    expect(sawRateLimited).toBe(true);
   });
 
   it('removes parent allowlist domain when toggling off protection on a subdomain', async () => {
@@ -161,7 +260,7 @@ describe('background controller security and concurrency', () => {
 
     const state = (await controller.handleRuntimeMessage(
       { type: 'TOGGLE_ALLOWLIST', domain: 'news.example.com', allowlisted: false },
-      { id: 'ext-id-123' },
+      POPUP_SENDER,
     )) as PopupState;
 
     expect(getSettingsSync().allowlist).toEqual(['other.jp']);
@@ -176,7 +275,7 @@ describe('background controller security and concurrency', () => {
         controller.handleRuleMatched({
           tabId: 1,
           ruleId: 1,
-          url: `https://doubleclick.net/ad-${idx}.js?secret=1`,
+          url: `https://doubleclick.net/user/1/ad-${idx}.js?secret=1`,
           resourceType: 'script',
           timeStamp: 1000 + idx,
         }),
@@ -186,9 +285,10 @@ describe('background controller security and concurrency', () => {
     const stats = getTabStatsSync(1);
     expect(stats?.networkBlocked).toBe(10);
     expect(stats?.networkLogs).toHaveLength(10);
-    expect(stats?.networkLogs[0].displayUrl).not.toContain('secret=1');
+    expect(stats?.networkLogs[0].displayUrl).toBe('https://doubleclick.net');
     expect(stats?.networkLogs[0].category).toBe('global_ad');
     expect(stats?.networkLogs[0].resourceType).toBe('script');
+    expect('url' in (stats as object)).toBe(false);
   });
 
   it('caps stored network logs per tab while preserving total networkBlocked count', async () => {
@@ -207,22 +307,193 @@ describe('background controller security and concurrency', () => {
     const stats = getTabStatsSync(1);
     expect(stats?.networkBlocked).toBe(MAX_NETWORK_LOGS_PER_TAB + 15);
     expect(stats?.networkLogs).toHaveLength(MAX_NETWORK_LOGS_PER_TAB);
-    expect(stats?.networkLogs[0].displayUrl).toBe(
-      `https://doubleclick.net/item-${MAX_NETWORK_LOGS_PER_TAB + 14}.js`,
-    );
+    expect(stats?.networkLogs[0].displayUrl).toBe('https://doubleclick.net');
   });
 
-  it('restricts GET_TAB_BLOCK_LOGS to extension pages and supports popup summaries', async () => {
-    const { controller } = createHarness();
-    const tabSender = {
-      id: 'ext-id-123',
-      url: 'https://news.example.com/article',
-      tab: { id: 1, url: 'https://news.example.com/article' } as chrome.tabs.Tab,
-    };
+  it('isolates incognito tabs from normal lists, lookups, logs, and totals (M1)', async () => {
+    const { controller, getTabStatsSync, getTotalBlockedSync } = createHarness({
+      tabs: [
+        makeTab(1, 'https://news.example.com/article', { incognito: false }),
+        makeTab(2, 'https://secret.example.org/private', { incognito: true, active: false }),
+      ],
+    });
+
+    await controller.handleRuleMatched({
+      tabId: 2,
+      ruleId: 1,
+      url: 'https://doubleclick.net/ad.js',
+      resourceType: 'script',
+    });
+    expect(getTabStatsSync(2)).toBeUndefined();
+    expect(getTotalBlockedSync()).toBe(0);
+
+    const logs = (await controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 2 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    expect(logs.tabId).toBeNull();
+    expect(logs.openTabs.map((t) => t.tabId)).toEqual([1]);
+    expect('url' in logs).toBe(false);
 
     expect(
-      await controller.handleRuntimeMessage({ type: 'GET_TAB_BLOCK_LOGS', tabId: 1 }, tabSender),
+      await controller.handleRuntimeMessage(
+        { type: 'REPORT_COSMETIC_COUNT', count: 2 },
+        {
+          id: EXT_ID,
+          frameId: 0,
+          url: 'https://secret.example.org/private',
+          tab: makeTab(2, 'https://secret.example.org/private', { incognito: true }),
+        },
+      ),
     ).toEqual({ error: 'FORBIDDEN_SENDER' });
+  });
+
+  it('deletes stats when navigating to unsupported URL and strips raw url from responses (M2)', async () => {
+    const { controller, deps, getTabStatsSync } = createHarness();
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/ad.js?secret=1',
+      resourceType: 'script',
+    });
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(1);
+
+    await controller.handleTabUpdated(1, 'chrome://settings/?q=password');
+    expect(deps.deleteTabStats).toHaveBeenCalledWith(1);
+    expect(getTabStatsSync(1)).toBeUndefined();
+  });
+
+  it('serializes settings updates, handles DNR failures with retry, and syncs storage.onChanged (M3)', async () => {
+    const { controller, deps, getSettingsSync, setSettingsSync } = createHarness();
+
+    await Promise.all([
+      controller.handleRuntimeMessage(
+        { type: 'TOGGLE_ALLOWLIST', domain: 'a.example', allowlisted: true, tabId: 1 },
+        POPUP_SENDER,
+      ),
+      controller.handleRuntimeMessage(
+        { type: 'TOGGLE_ALLOWLIST', domain: 'b.example', allowlisted: true, tabId: 1 },
+        POPUP_SENDER,
+      ),
+    ]);
+    expect(getSettingsSync().allowlist).toEqual(['a.example', 'b.example']);
+
+    // Simulate persistent DNR failure -> retries once, reports dnrSyncFailed: true, badge '!'
+    deps.syncDnrRules = vi.fn(async () => {
+      throw new Error('DNR_FAIL');
+    });
+    const failedState = (await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(2);
+    expect(failedState.dnrSyncFailed).toBe(true);
+    expect(deps.setBadgeText).toHaveBeenCalledWith({ tabId: 1, text: '!' });
+
+    // Recovery via storage.onChanged
+    deps.syncDnrRules = vi.fn(async () => undefined);
+    setSettingsSync({ enabled: true, allowlist: ['news.example.com'] });
+    await controller.handleStorageChanged({ [SETTINGS_KEY]: { newValue: {} } }, 'sync');
+    const recovered = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(recovered.dnrSyncFailed).toBe(false);
+    expect(deps.sendTabMessage).toHaveBeenLastCalledWith(1, {
+      type: 'APPLY_CONTENT_STATE',
+      shouldHide: false,
+    });
+  });
+
+  it('prevents stat resurrection after tab close and drops stale navigation events (M4)', async () => {
+    const { controller, deps, getTabStatsSync } = createHarness();
+    let releaseGetTab!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      releaseGetTab = resolve;
+    });
+    deps.getTab = vi.fn(async () => {
+      await paused;
+      return makeTab(1, 'https://news.example.com/article');
+    });
+
+    const inFlightMatch = controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/late.js',
+      resourceType: 'script',
+    });
+    const removePromise = controller.handleTabRemoved(1);
+    releaseGetTab();
+    await Promise.all([inFlightMatch, removePromise]);
+    expect(getTabStatsSync(1)).toBeUndefined();
+
+    // Navigation bump invalidates stale updates cleanly
+    deps.getTab = vi.fn(async () => makeTab(1, 'https://other.example/page'));
+    await controller.handleTabUpdated(1, 'https://other.example/page');
+    expect(getTabStatsSync(1)?.hostname).toBe('other.example');
+    expect(getTabStatsSync(1)?.generation).toBeGreaterThan(0);
+  });
+
+  it('serializes RESET_TOTAL_COUNT after any in-flight flush (I1) and supports fallback badge', async () => {
+    const { controller, deps, getTotalBlockedSync } = createHarness({
+      totalBlockedCount: 10,
+      hasFeedbackListener: false,
+    });
+
+    let releaseSetTotal!: () => void;
+    const setGate = new Promise<void>((resolve) => {
+      releaseSetTotal = resolve;
+    });
+    let firstWrite = true;
+    deps.setTotalBlockedCount = vi.fn(async (count) => {
+      if (firstWrite) {
+        firstWrite = false;
+        await setGate;
+      }
+      await Promise.resolve();
+      void count;
+    });
+
+    await controller.initialize();
+    expect(deps.setExtensionActionOptions).toHaveBeenCalledWith({
+      displayActionCountAsBadgeText: true,
+    });
+
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/ad.js',
+      resourceType: 'script',
+    });
+    const flushPromise = controller.handleRuntimeMessage({ type: 'GET_POPUP_STATE' }, POPUP_SENDER);
+    const resetPromise = controller.handleRuntimeMessage({ type: 'RESET_TOTAL_COUNT' }, POPUP_SENDER);
+    releaseSetTotal();
+    await Promise.all([flushPromise, resetPromise]);
+
+    expect(deps.resetTotalBlockedCount).toHaveBeenCalled();
+    expect(getTotalBlockedSync()).toBe(0);
+  });
+
+  it('restricts GET_TAB_BLOCK_LOGS to extension pages and supports popup summaries & fallback', async () => {
+    const { controller, deps } = createHarness();
+
+    expect(
+      await controller.handleRuntimeMessage({ type: 'GET_TAB_BLOCK_LOGS', tabId: 1 }, CONTENT_SENDER),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
+    expect(
+      await controller.handleRuntimeMessage(
+        { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+        { id: EXT_ID, url: `chrome-extension://${EXT_ID}.evil.com/logs/index.html` },
+      ),
+    ).toEqual({ error: 'FORBIDDEN_SENDER' });
+    for (const badTabId of [-1, 1.5, '1']) {
+      expect(
+        await controller.handleRuntimeMessage(
+          { type: 'GET_TAB_BLOCK_LOGS', tabId: badTabId },
+          LOGS_SENDER,
+        ),
+      ).toEqual({ error: 'INVALID_PAYLOAD' });
+    }
 
     await controller.handleRuleMatched({
       tabId: 1,
@@ -237,14 +508,15 @@ describe('background controller security and concurrency', () => {
         count: 2,
         details: [{ selector: 'ins.adsbygoogle', count: 2 }],
       },
-      tabSender,
+      CONTENT_SENDER,
     );
 
     const popupState = (await controller.handleRuntimeMessage(
       { type: 'GET_POPUP_STATE', tabId: 1 },
-      { id: 'ext-id-123', url: 'chrome-extension://ext-id-123/popup/index.html' },
+      POPUP_SENDER,
     )) as PopupState;
     expect(popupState.currentTab.detailedLoggingAvailable).toBe(true);
+    expect('url' in popupState.currentTab).toBe(false);
     expect(popupState.currentTab.topBlockedDomains).toEqual([
       { label: 'doubleclick.net', category: 'global_ad', count: 1 },
     ]);
@@ -254,129 +526,24 @@ describe('background controller security and concurrency', () => {
 
     const logsState = (await controller.handleRuntimeMessage(
       { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
-      { id: 'ext-id-123', url: 'chrome-extension://ext-id-123/logs/index.html' },
+      LOGS_SENDER,
     )) as TabBlockLogsState;
     expect(logsState.networkLogs).toHaveLength(1);
-    expect(logsState.networkLogs[0].displayUrl).toBe('https://doubleclick.net/tag.js');
+    expect(logsState.networkLogs[0].displayUrl).toBe('https://doubleclick.net');
     expect(logsState.cosmeticDetails).toEqual([{ selector: 'ins.adsbygoogle', count: 2 }]);
-    expect(logsState.openTabs).toEqual([
-      {
-        tabId: 1,
-        title: 'news.example.com',
-        hostname: 'news.example.com',
-        blockedTotal: 3,
-      },
-    ]);
-  });
 
-  it('falls back to getMatchedRules when networkLogs are empty', async () => {
-    const { controller, deps } = createHarness();
+    // Fallback to getMatchedRules on a fresh tab
     deps.getMatchedRules = vi.fn(async () => ({
       rulesMatchedInfo: [
-        {
-          rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID },
-          tabId: 1,
-          timeStamp: 12345,
-        },
+        { rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID }, tabId: 1, timeStamp: 12345 },
       ],
     }));
-
-    const logsState = (await controller.handleRuntimeMessage(
+    await controller.handleTabUpdated(1, 'https://news.example.com/article');
+    const fallbackLogs = (await controller.handleRuntimeMessage(
       { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
-      { id: 'ext-id-123', url: 'chrome-extension://ext-id-123/logs/index.html' },
+      LOGS_SENDER,
     )) as TabBlockLogsState;
-
-    expect(logsState.networkBlocked).toBe(1);
-    expect(logsState.networkLogs).toHaveLength(1);
-    expect(logsState.networkLogs[0].source).toBe('matched_rules');
-    expect(logsState.networkLogs[0].ruleLabel).toBe('doubleclick.net');
-  });
-
-  it('rejects spoofed senders and invalid tabId payloads for GET_TAB_BLOCK_LOGS', async () => {
-    const { controller } = createHarness();
-
-    expect(
-      await controller.handleRuntimeMessage(
-        { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
-        { id: 'other-extension-id', url: 'chrome-extension://ext-id-123/logs/index.html' },
-      ),
-    ).toEqual({ error: 'UNAUTHORIZED_SENDER' });
-
-    expect(
-      await controller.handleRuntimeMessage(
-        { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
-        { id: 'ext-id-123', url: 'chrome-extension://ext-id-123.evil.com/logs/index.html' },
-      ),
-    ).toEqual({ error: 'FORBIDDEN_SENDER' });
-
-    const extSender = {
-      id: 'ext-id-123',
-      url: 'chrome-extension://ext-id-123/logs/index.html',
-    };
-    for (const badTabId of [-1, 1.5, '1']) {
-      expect(
-        await controller.handleRuntimeMessage(
-          { type: 'GET_TAB_BLOCK_LOGS', tabId: badTabId },
-          extSender,
-        ),
-      ).toEqual({ error: 'INVALID_PAYLOAD' });
-    }
-  });
-
-  it('enforces sender and detail boundary checks for REPORT_COSMETIC_COUNT', async () => {
-    const { controller } = createHarness();
-
-    expect(
-      await controller.handleRuntimeMessage(
-        { type: 'REPORT_COSMETIC_COUNT', count: 1 },
-        { id: 'ext-id-123' },
-      ),
-    ).toEqual({ error: 'FORBIDDEN_SENDER' });
-
-    expect(
-      await controller.handleRuntimeMessage(
-        { type: 'REPORT_COSMETIC_COUNT', count: 1 },
-        { id: 'ext-id-123', tab: { id: 1, url: 'chrome://extensions/' } as chrome.tabs.Tab },
-      ),
-    ).toEqual({ error: 'FORBIDDEN_SENDER' });
-
-    expect(
-      await controller.handleRuntimeMessage(
-        { type: 'REPORT_COSMETIC_COUNT', count: 1 },
-        {
-          id: 'ext-id-123',
-          frameId: 2,
-          tab: { id: 1, url: 'https://news.example.com/' } as chrome.tabs.Tab,
-        },
-      ),
-    ).toEqual({ error: 'FORBIDDEN_SENDER' });
-
-    const validSender = {
-      id: 'ext-id-123',
-      frameId: 0,
-      tab: { id: 1, url: 'https://news.example.com/' } as chrome.tabs.Tab,
-    };
-
-    const invalidDetailsList: unknown[] = [
-      'not-an-array',
-      [{ selector: 'ins.adsbygoogle', count: 0 }],
-      [{ selector: 'ins.adsbygoogle', count: -1 }],
-      [{ selector: 'ins.adsbygoogle', count: 1.5 }],
-      [{ selector: 'a'.repeat(201), count: 1 }],
-      [
-        { selector: 'ins.adsbygoogle', count: 1 },
-        { selector: 'ins.adsbygoogle', count: 2 },
-      ],
-      Array.from({ length: 201 }, (_, i) => ({ selector: `.ad-${i}`, count: 1 })),
-    ];
-
-    for (const details of invalidDetailsList) {
-      expect(
-        await controller.handleRuntimeMessage(
-          { type: 'REPORT_COSMETIC_COUNT', count: 1, details },
-          validSender,
-        ),
-      ).toEqual({ error: 'INVALID_PAYLOAD' });
-    }
+    expect(fallbackLogs.networkLogs[0].source).toBe('matched_rules');
+    expect(fallbackLogs.networkLogs[0].ruleLabel).toBe('doubleclick.net');
   });
 });

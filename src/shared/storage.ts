@@ -1,12 +1,51 @@
 import { normalizeAllowlist } from './domain.js';
-import { BlockerSettings, DEFAULT_SETTINGS, TabStats } from './types.js';
+import {
+  BlockerSettings,
+  DEFAULT_SETTINGS,
+  MAX_TAB_STATS_BYTES,
+  TabStats,
+} from './types.js';
 
-const SETTINGS_KEY = 'blockerSettings';
+export const SETTINGS_KEY = 'blockerSettings';
 const TOTAL_BLOCKED_KEY = 'totalBlockedCount';
 const TAB_STATS_PREFIX = 'tabStats:';
+const textEncoder = new TextEncoder();
 
 function tabStatsKey(tabId: number): string {
   return `${TAB_STATS_PREFIX}${tabId}`;
+}
+
+function measureStatsBytes(stats: TabStats): number {
+  return textEncoder.encode(JSON.stringify(stats)).byteLength;
+}
+
+function trimStatsToBudget(stats: TabStats, maxBytes: number): TabStats {
+  if (measureStatsBytes(stats) <= maxBytes) {
+    return stats;
+  }
+  let logs = [...stats.networkLogs];
+  let trimmed: TabStats = { ...stats, networkLogs: logs };
+  while (logs.length > 0 && measureStatsBytes(trimmed) > maxBytes) {
+    logs = logs.slice(0, Math.floor(logs.length / 2));
+    trimmed = { ...stats, networkLogs: logs };
+  }
+  if (measureStatsBytes(trimmed) > maxBytes && trimmed.cosmeticDetails.length > 0) {
+    trimmed = { ...trimmed, cosmeticDetails: [] };
+  }
+  return trimmed;
+}
+
+export async function configureTrustedStorageAccess(): Promise<void> {
+  const areas = [chrome.storage?.sync, chrome.storage?.local, chrome.storage?.session];
+  for (const area of areas) {
+    if (area && typeof area.setAccessLevel === 'function') {
+      try {
+        await area.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+      } catch {
+        // Ignore if unsupported in older Chromium versions.
+      }
+    }
+  }
 }
 
 export async function getSettings(): Promise<BlockerSettings> {
@@ -57,18 +96,37 @@ export async function getTabStats(tabId: number): Promise<TabStats | null> {
   }
   return {
     tabId: typeof stats.tabId === 'number' ? stats.tabId : tabId,
-    url: typeof stats.url === 'string' ? stats.url : '',
     hostname: typeof stats.hostname === 'string' || stats.hostname === null ? stats.hostname : null,
     networkBlocked: typeof stats.networkBlocked === 'number' ? stats.networkBlocked : 0,
     cosmeticHidden: typeof stats.cosmeticHidden === 'number' ? stats.cosmeticHidden : 0,
     navigationTime: typeof stats.navigationTime === 'number' ? stats.navigationTime : Date.now(),
+    generation:
+      typeof stats.generation === 'number' &&
+      Number.isInteger(stats.generation) &&
+      stats.generation >= 0
+        ? stats.generation
+        : 0,
     networkLogs: Array.isArray(stats.networkLogs) ? stats.networkLogs : [],
     cosmeticDetails: Array.isArray(stats.cosmeticDetails) ? stats.cosmeticDetails : [],
   };
 }
 
 export async function setTabStats(stats: TabStats): Promise<void> {
-  await chrome.storage.session.set({ [tabStatsKey(stats.tabId)]: stats });
+  const key = tabStatsKey(stats.tabId);
+  const bounded = trimStatsToBudget(stats, MAX_TAB_STATS_BYTES);
+  try {
+    await chrome.storage.session.set({ [key]: bounded });
+  } catch {
+    const fallback: TabStats = {
+      ...bounded,
+      networkLogs: bounded.networkLogs.slice(0, 20),
+    };
+    try {
+      await chrome.storage.session.set({ [key]: fallback });
+    } catch {
+      // Avoid crashing the Service Worker if session storage quota is exhausted.
+    }
+  }
 }
 
 export async function deleteTabStats(tabId: number): Promise<void> {

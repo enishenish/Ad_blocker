@@ -23,22 +23,19 @@ export function extractHostname(url: string | undefined | null): string | null {
       return null;
     }
     const normalized = normalizeDomain(parsed.hostname);
-    return normalized || null;
+    return normalized && isValidDomain(normalized) ? normalized : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Normalizes a domain or hostname: trims whitespace, lowercases,
- * strips trailing dots, and removes a leading "www." prefix.
+ * Normalizes a domain or hostname: trims whitespace, lowercases, and strips trailing dots.
+ * Keeps "www." so allowlisting "www.example.com" does not silently allow sibling subdomains.
  */
 export function normalizeDomain(domain: string): string {
   const trimmed = domain.trim().toLowerCase().replace(/\.+$/, '');
-  if (!trimmed) {
-    return '';
-  }
-  return trimmed.startsWith('www.') ? trimmed.slice(4) : trimmed;
+  return trimmed;
 }
 
 /**
@@ -125,7 +122,7 @@ export function removeMatchingAllowlistEntries(
 }
 
 /**
- * Strips credentials, query parameters, hash fragments, and control characters
+ * Strips credentials, pathname identifiers, query parameters, hash fragments, and control characters
  * from a blocked request URL for privacy-safe display.
  */
 export function sanitizeBlockedUrl(rawUrl: string | undefined | null): {
@@ -149,15 +146,11 @@ export function sanitizeBlockedUrl(rawUrl: string | undefined | null): {
     ) {
       return {
         host: normalizeDomain(parsed.hostname),
-        displayUrl: `${parsed.protocol}//${parsed.host}${parsed.pathname}`,
+        displayUrl: `${parsed.protocol}//${parsed.host}`,
       };
     }
     return { host: '', displayUrl: parsed.protocol };
   } catch {
-    // Fall through to redacted string fallback.
+    return { host: '', displayUrl: '[invalid-url]' };
   }
-  return {
-    host: '',
-    displayUrl: cleaned.replace(/[?#].*$/, '').trim().slice(0, 120),
-  };
 }

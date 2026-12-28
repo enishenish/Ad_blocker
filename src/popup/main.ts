@@ -175,17 +175,21 @@ export function initPopup(doc: Document = document, search: string = window.loca
 
     globalToggle.disabled = false;
     globalToggle.checked = enabled;
-    headerBar.classList.toggle('is-disabled', !enabled);
-    headerBar.classList.toggle('is-allowlisted', enabled && currentTab.allowlisted);
-    statusBadge.textContent = getProtectionStatusLabel(enabled, currentTab.allowlisted);
+    headerBar.classList.toggle('is-disabled', !enabled || state.dnrSyncFailed);
+    headerBar.classList.toggle('is-allowlisted', enabled && !state.dnrSyncFailed && currentTab.allowlisted);
+    statusBadge.textContent = getProtectionStatusLabel(
+      enabled,
+      currentTab.allowlisted,
+      state.dnrSyncFailed,
+    );
 
     if (currentTab.supported && currentTab.hostname) {
       currentDomainEl.textContent = currentTab.hostname;
       allowlistToggle.disabled = false;
       allowlistToggle.checked = currentTab.allowlisted;
       siteHintEl.textContent = currentTab.allowlisted
-        ? 'このサイトでは広告ブロックを停止しています'
-        : 'このサイトで広告を許可';
+        ? 'このサイト（サブドメイン含む）で広告ブロックを停止しています'
+        : 'このサイト（サブドメイン含む）で広告を許可';
     } else {
       currentDomainEl.textContent = '対象外のページ';
       allowlistToggle.disabled = true;

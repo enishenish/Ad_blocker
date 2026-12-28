@@ -53,6 +53,7 @@ export function initLogsPage(doc: Document = document, search: string = window.l
 
   let selectedTabId: number | undefined = getRequestedTabId(search);
   let latestState: TabBlockLogsState | null = null;
+  let loadSeq = 0;
 
   async function fetchLogs(tabId: number | undefined): Promise<TabBlockLogsState> {
     const message: PopupToBackgroundMessage =
@@ -208,9 +209,16 @@ export function initLogsPage(doc: Document = document, search: string = window.l
 
     logDomainEl.textContent = state.supported && state.hostname ? state.hostname : '対象外のページ';
 
-    statusBadgeEl.classList.toggle('is-disabled', !state.enabled);
-    statusBadgeEl.classList.toggle('is-allowlisted', state.enabled && state.allowlisted);
-    statusBadgeEl.textContent = getProtectionStatusLabel(state.enabled, state.allowlisted);
+    statusBadgeEl.classList.toggle('is-disabled', !state.enabled || state.dnrSyncFailed);
+    statusBadgeEl.classList.toggle(
+      'is-allowlisted',
+      state.enabled && !state.dnrSyncFailed && state.allowlisted,
+    );
+    statusBadgeEl.textContent = getProtectionStatusLabel(
+      state.enabled,
+      state.allowlisted,
+      state.dnrSyncFailed,
+    );
 
     const total = state.networkBlocked + state.cosmeticHidden;
     totalCountEl.textContent = total.toLocaleString('ja-JP');
@@ -223,6 +231,15 @@ export function initLogsPage(doc: Document = document, search: string = window.l
   }
 
   function showErrorState(): void {
+    latestState = null;
+    logDomainEl.textContent = '-';
+    totalCountEl.textContent = '0';
+    networkCountEl.textContent = '0';
+    cosmeticCountEl.textContent = '0';
+    networkVisibleCountEl.textContent = '0';
+    cosmeticVisibleCountEl.textContent = '0';
+    fallbackNoticeEl.classList.add('hidden');
+    statusBadgeEl.classList.remove('is-allowlisted');
     statusBadgeEl.classList.add('is-disabled');
     statusBadgeEl.textContent = '通信エラー';
     networkLogListEl.replaceChildren();
@@ -232,10 +249,17 @@ export function initLogsPage(doc: Document = document, search: string = window.l
   }
 
   async function load(tabId: number | undefined): Promise<void> {
+    const seq = ++loadSeq;
     try {
       const state = await fetchLogs(tabId);
+      if (seq !== loadSeq) {
+        return;
+      }
       renderState(state);
     } catch {
+      if (seq !== loadSeq) {
+        return;
+      }
       showErrorState();
     }
   }
@@ -246,6 +270,11 @@ export function initLogsPage(doc: Document = document, search: string = window.l
       return;
     }
     selectedTabId = parsed;
+    latestState = null;
+    networkLogListEl.replaceChildren();
+    cosmeticDetailListEl.replaceChildren();
+    networkVisibleCountEl.textContent = '0';
+    cosmeticVisibleCountEl.textContent = '0';
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
       const nextUrl = `${window.location.pathname}?tabId=${parsed}`;
       window.history.replaceState(null, '', nextUrl);

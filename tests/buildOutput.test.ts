@@ -7,7 +7,7 @@ const distDir = path.resolve(process.cwd(), 'dist');
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 describe('dist build artifacts', () => {
-  it('contains valid manifest, self-contained content script, icons, and DNR rules', () => {
+  it('enforces manifest hardening, self-contained bundles, icons, and valid DNR rules', () => {
     const manifestPath = path.join(distDir, 'manifest.json');
     expect(fs.existsSync(manifestPath)).toBe(true);
 
@@ -16,6 +16,9 @@ describe('dist build artifacts', () => {
     };
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
       version: string;
+      incognito?: string;
+      permissions: string[];
+      host_permissions: string[];
       icons: Record<string, string>;
       background: { service_worker: string };
       content_scripts: Array<{ js: string[] }>;
@@ -24,6 +27,9 @@ describe('dist build artifacts', () => {
       web_accessible_resources?: unknown;
     };
     expect(manifest.version).toBe(pkg.version);
+    expect(manifest.incognito).toBe('not_allowed');
+    expect(manifest.host_permissions).toEqual(['http://*/*', 'https://*/*']);
+    expect(manifest.permissions).not.toContain('tabs');
     expect(manifest.web_accessible_resources).toBeUndefined();
 
     const requiredFiles = [
@@ -46,9 +52,12 @@ describe('dist build artifacts', () => {
       );
     }
 
-    const contentJs = fs.readFileSync(path.join(distDir, 'content.js'), 'utf8');
-    expect(/^\s*import\s/m.test(contentJs)).toBe(false);
-    expect(/\bimport\s+[\w*{]/.test(contentJs)).toBe(false);
+    for (const bundleName of ['content.js', 'background.js']) {
+      const code = fs.readFileSync(path.join(distDir, bundleName), 'utf8');
+      expect(/^\s*import\s/m.test(code), `Static import found in ${bundleName}`).toBe(false);
+      expect(/\bimport\s+[\w*{]/.test(code), `Import clause found in ${bundleName}`).toBe(false);
+      expect(/\bimport\s*\(/.test(code), `Dynamic import found in ${bundleName}`).toBe(false);
+    }
 
     const rules = JSON.parse(
       fs.readFileSync(path.join(distDir, 'rules/ad_rules.json'), 'utf8'),

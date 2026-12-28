@@ -11,7 +11,7 @@ const rootDir = path.resolve(__dirname, '..');
 const distDir = path.resolve(rootDir, 'dist');
 
 async function buildSingleEntry({ entry, format, fileName, globalName }) {
-  await build({
+  const result = await build({
     configFile: false,
     publicDir: false,
     root: rootDir,
@@ -36,6 +36,22 @@ async function buildSingleEntry({ entry, format, fileName, globalName }) {
         : {}),
     },
   });
+
+  const outputs = Array.isArray(result) ? result : [result];
+  const chunks = outputs.flatMap((out) =>
+    out && Array.isArray(out.output) ? out.output.filter((item) => item.type === 'chunk') : [],
+  );
+  if (chunks.length !== 1) {
+    throw new Error(
+      `Build invariant violated: ${fileName} must emit exactly 1 chunk (got ${chunks.length}).`,
+    );
+  }
+  const [chunk] = chunks;
+  if (chunk.imports.length > 0 || chunk.dynamicImports.length > 0) {
+    throw new Error(
+      `Build invariant violated: ${fileName} has external imports (${[...chunk.imports, ...chunk.dynamicImports].join(', ')}).`,
+    );
+  }
 }
 
 async function buildHtmlPage({ srcSubDir, outSubDir }) {
@@ -102,9 +118,17 @@ async function main() {
   generateIcons(path.resolve(distDir, 'icons'));
 
   // 7. Post-build verification
-  const contentJs = fs.readFileSync(path.resolve(distDir, 'content.js'), 'utf8');
-  if (/^\s*import\s/m.test(contentJs) || /\bimport\s+[\w*{]/.test(contentJs)) {
-    throw new Error('Build invariant violated: dist/content.js contains ES module import statements.');
+  for (const bundleName of ['content.js', 'background.js']) {
+    const code = fs.readFileSync(path.resolve(distDir, bundleName), 'utf8');
+    if (
+      /^\s*import\s/m.test(code) ||
+      /\bimport\s+[\w*{]/.test(code) ||
+      /\bimport\s*\(/.test(code)
+    ) {
+      throw new Error(
+        `Build invariant violated: dist/${bundleName} contains static or dynamic import statements.`,
+      );
+    }
   }
 
   const parsedRules = JSON.parse(fs.readFileSync(rulesPath, 'utf8'));

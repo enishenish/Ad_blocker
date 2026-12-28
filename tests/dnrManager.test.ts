@@ -10,7 +10,7 @@ describe('dnrManager', () => {
   it('builds MV3-compliant allowAllRequests dynamic rules', () => {
     const rules = buildAllowlistDynamicRules(['WWW.Example.com', 'news.site.jp', 'example.com']);
 
-    expect(rules).toHaveLength(2);
+    expect(rules).toHaveLength(3);
     expect(rules[0]).toEqual({
       id: ALLOWLIST_RULE_ID_BASE,
       priority: 1000,
@@ -22,6 +22,8 @@ describe('dnrManager', () => {
     });
     expect(rules[1]?.id).toBe(ALLOWLIST_RULE_ID_BASE + 1);
     expect(rules[1]?.condition.requestDomains).toEqual(['news.site.jp']);
+    expect(rules[2]?.id).toBe(ALLOWLIST_RULE_ID_BASE + 2);
+    expect(rules[2]?.condition.requestDomains).toEqual(['www.example.com']);
   });
 
   it('syncs static ruleset state and replaces dynamic rules', async () => {
