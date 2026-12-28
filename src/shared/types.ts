@@ -54,6 +54,7 @@ export interface TabStats {
   cosmeticHidden: number;
   navigationTime: number;
   generation: number;
+  documentId?: string;
   networkLogs: NetworkBlockLogEntry[];
   cosmeticDetails: CosmeticBlockDetail[];
 }
@@ -105,6 +106,7 @@ export type PopupToBackgroundMessage =
 
 export type ContentToBackgroundMessage =
   | { type: 'GET_CONTENT_STATE' }
+  // `details` is optional; when provided, each entry must match a known selector with 1 <= count <= totalCount.
   | { type: 'REPORT_COSMETIC_COUNT'; count: number; details?: CosmeticBlockDetail[] };
 
 export type BackgroundToContentMessage = {

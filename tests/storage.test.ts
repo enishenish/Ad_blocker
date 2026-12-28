@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getTabStats, setTabStats } from '../src/shared/storage.js';
+import {
+  DNR_SYNC_STATE_KEY,
+  getDnrSyncFailed,
+  getTabStats,
+  setDnrSyncFailed,
+  setTabStats,
+} from '../src/shared/storage.js';
 import { MAX_TAB_STATS_BYTES, TabStats } from '../src/shared/types.js';
 
 describe('storage normalization and byte budget', () => {
@@ -85,5 +91,37 @@ describe('storage normalization and byte budget', () => {
     expect(quotaSet).toHaveBeenCalledTimes(2);
     const fallbackSaved = (quotaSet.mock.calls[1] as unknown as [Record<string, TabStats>])[0]['tabStats:5'];
     expect(fallbackSaved.networkLogs.length).toBeLessThanOrEqual(20);
+  });
+
+  it('persists dnrSyncFailed and preserves documentId in TabStats', async () => {
+    const store: Record<string, unknown> = {};
+    vi.stubGlobal('chrome', {
+      storage: {
+        session: {
+          get: vi.fn(async (key: string) => ({ [key]: store[key] })),
+          set: vi.fn(async (obj: Record<string, unknown>) => {
+            Object.assign(store, obj);
+          }),
+        },
+      },
+    });
+
+    expect(await getDnrSyncFailed()).toBe(false);
+    await setDnrSyncFailed(true);
+    expect(store[DNR_SYNC_STATE_KEY]).toEqual({ failed: true });
+    expect(await getDnrSyncFailed()).toBe(true);
+
+    await setTabStats({
+      tabId: 3,
+      hostname: 'example.com',
+      networkBlocked: 1,
+      cosmeticHidden: 0,
+      navigationTime: 123,
+      generation: 2,
+      documentId: 'doc-xyz',
+      networkLogs: [],
+      cosmeticDetails: [],
+    });
+    expect((await getTabStats(3))?.documentId).toBe('doc-xyz');
   });
 });

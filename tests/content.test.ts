@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
 import {
+  bindContentRuntime,
   createCosmeticController,
   MAX_STYLE_REINJECTIONS,
   STYLE_ELEMENT_ID,
@@ -72,6 +73,48 @@ describe('content script cosmetic controller', () => {
 
     controller.applyState(false);
     expect(document.getElementById(STYLE_ELEMENT_ID)?.textContent).toBe('keep');
+    controller.stopObserver();
+  });
+
+  it('ignores stale initial GET_CONTENT_STATE response after APPLY_CONTENT_STATE push', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '<ins class="adsbygoogle"></ins>';
+
+    let pushListener!: (message: unknown, sender: { id?: string }) => void;
+    let resolveInit!: (value: { shouldHide: boolean }) => void;
+
+    const runtime = {
+      id: 'ext-id-123',
+      onMessage: {
+        addListener: (fn: (message: unknown, sender: { id?: string }) => void) => {
+          pushListener = fn;
+        },
+      },
+      sendMessage: vi.fn((msg: { type: string }) => {
+        if (msg.type === 'GET_CONTENT_STATE') {
+          return new Promise<{ shouldHide: boolean }>((resolve) => {
+            resolveInit = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true });
+      }),
+    };
+
+    const { controller, initPromise } = bindContentRuntime(
+      document,
+      runtime,
+      () => 'https://news.example.com/',
+    );
+
+    // Push arrives first (shouldHide: true)
+    pushListener({ type: 'APPLY_CONTENT_STATE', shouldHide: true }, { id: 'ext-id-123' });
+    expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).not.toBeNull();
+
+    // Late initial GET response (shouldHide: false) must be discarded
+    resolveInit({ shouldHide: false });
+    await initPromise;
+    expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).not.toBeNull();
+
     controller.stopObserver();
   });
 });

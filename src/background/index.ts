@@ -1,11 +1,13 @@
 import {
   configureTrustedStorageAccess,
   deleteTabStats,
+  getDnrSyncFailed,
   getSettings,
   getTabStats,
   getTotalBlockedCount,
   resetTotalBlockedCount,
   saveSettings,
+  setDnrSyncFailed,
   setTabStats,
   setTotalBlockedCount,
 } from '../shared/storage.js';
@@ -23,6 +25,8 @@ const controller = createBackgroundController({
   getTabStats,
   setTabStats,
   deleteTabStats,
+  getDnrSyncFailed,
+  setDnrSyncFailed,
   syncDnrRules,
   hasFeedbackListener: () => Boolean(chrome.declarativeNetRequest.onRuleMatchedDebug),
   setExtensionActionOptions: (options) =>
@@ -63,6 +67,7 @@ if (chrome.declarativeNetRequest.onRuleMatchedDebug) {
       url: info.request.url,
       resourceType: info.request.type,
       timeStamp: Date.now(),
+      documentId: (info.request as { documentId?: string }).documentId,
     });
   });
 }

@@ -242,5 +242,35 @@ describe('blocked logs detail page', () => {
     resolveSlowTab7(tab7State);
     await initialLoad;
     expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
+
+    // Loading state while switching tabs clears heading and counters immediately
+    let resolveTab9Pending!: (val: TabBlockLogsState) => void;
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
+          if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 9) {
+            return new Promise<TabBlockLogsState>((resolve) => {
+              resolveTab9Pending = resolve;
+            });
+          }
+          return Promise.resolve(tab7State);
+        }),
+      },
+    });
+
+    loadLogsBody();
+    await initLogsPage(document, '?tabId=7');
+    expect(document.getElementById('log-domain')?.textContent).toBe('news.example.com');
+    const pendingSelect = document.getElementById('tab-select') as HTMLSelectElement;
+    pendingSelect.value = '9';
+    pendingSelect.dispatchEvent(new Event('change'));
+    expect(document.getElementById('log-domain')?.textContent).toBe('-');
+    expect(document.getElementById('log-total-count')?.textContent).toBe('0');
+    expect(document.getElementById('log-status-badge')?.textContent).toBe('読み込み中...');
+
+    resolveTab9Pending(tab9State);
+    await vi.waitFor(() => {
+      expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
+    });
   });
 });

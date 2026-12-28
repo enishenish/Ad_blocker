@@ -206,22 +206,32 @@ export function createCosmeticController(
   };
 }
 
-if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.onMessage) {
-  const controller = createCosmeticController(
-    document,
-    () => window.location.href,
-    (count, details) => {
-      const msg: RuntimeMessage = { type: 'REPORT_COSMETIC_COUNT', count, details };
-      try {
-        void chrome.runtime.sendMessage(msg).catch(() => undefined);
-      } catch {
-        // Ignore when extension context is invalidated.
-      }
-    },
-  );
+export interface ContentRuntimeAdapter {
+  id: string;
+  sendMessage: (message: RuntimeMessage) => Promise<unknown>;
+  onMessage: {
+    addListener: (listener: (message: unknown, sender: { id?: string }) => void) => void;
+  };
+}
 
-  chrome.runtime.onMessage.addListener((message: unknown, sender) => {
-    if (sender.id !== chrome.runtime.id) {
+export function bindContentRuntime(
+  doc: Document,
+  runtime: ContentRuntimeAdapter,
+  getHref: () => string,
+) {
+  let hasReceivedPushState = false;
+
+  const controller = createCosmeticController(doc, getHref, (count, details) => {
+    const msg: RuntimeMessage = { type: 'REPORT_COSMETIC_COUNT', count, details };
+    try {
+      void runtime.sendMessage(msg).catch(() => undefined);
+    } catch {
+      // Ignore when extension context is invalidated.
+    }
+  });
+
+  runtime.onMessage.addListener((message: unknown, sender) => {
+    if (sender.id !== runtime.id) {
       return;
     }
     if (
@@ -230,14 +240,19 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.onMess
       (message as RuntimeMessage).type === 'APPLY_CONTENT_STATE' &&
       typeof (message as { shouldHide?: unknown }).shouldHide === 'boolean'
     ) {
+      hasReceivedPushState = true;
       controller.applyState((message as { shouldHide: boolean }).shouldHide);
     }
   });
 
   const initMessage: RuntimeMessage = { type: 'GET_CONTENT_STATE' };
+  let initPromise: Promise<void> = Promise.resolve();
   try {
-    void (chrome.runtime.sendMessage(initMessage) as Promise<ContentStateResponse | undefined>)
+    initPromise = (runtime.sendMessage(initMessage) as Promise<ContentStateResponse | undefined>)
       .then((response) => {
+        if (hasReceivedPushState) {
+          return;
+        }
         if (response && typeof response.shouldHide === 'boolean') {
           controller.applyState(response.shouldHide);
         }
@@ -246,4 +261,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.onMess
   } catch {
     // Ignore when extension context is unavailable.
   }
+
+  return { controller, initPromise };
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime?.id && chrome.runtime.onMessage) {
+  bindContentRuntime(document, chrome.runtime, () => window.location.href);
 }

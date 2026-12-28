@@ -49,10 +49,11 @@ function createHarness(initial?: {
 }) {
   let settings: BlockerSettings = initial?.settings ?? { enabled: true, allowlist: [] };
   let totalBlockedCount = initial?.totalBlockedCount ?? 0;
+  let persistedDnrSyncFailed = false;
   const tabStatsMap = new Map<number, TabStats>();
   const tabs: chrome.tabs.Tab[] = initial?.tabs ?? [makeTab(1, 'https://news.example.com/article')];
 
-  const deps: BackgroundDeps = {
+  const makeDeps = (overrides?: Partial<BackgroundDeps>): BackgroundDeps => ({
     runtimeId: EXT_ID,
     getSettings: vi.fn(async () => ({ ...settings, allowlist: [...settings.allowlist] })),
     saveSettings: vi.fn(async (next) => {
@@ -73,6 +74,10 @@ function createHarness(initial?: {
     deleteTabStats: vi.fn(async (tabId) => {
       tabStatsMap.delete(tabId);
     }),
+    getDnrSyncFailed: vi.fn(async () => persistedDnrSyncFailed),
+    setDnrSyncFailed: vi.fn(async (failed) => {
+      persistedDnrSyncFailed = failed;
+    }),
     syncDnrRules: vi.fn(async () => undefined),
     hasFeedbackListener: () => initial?.hasFeedbackListener ?? true,
     setExtensionActionOptions: vi.fn(async () => undefined),
@@ -83,18 +88,24 @@ function createHarness(initial?: {
     sendTabMessage: vi.fn(async () => undefined),
     setBadgeText: vi.fn(async () => undefined),
     setBadgeBackgroundColor: vi.fn(async () => undefined),
-  };
+    ...overrides,
+  });
+
+  const deps = makeDeps();
 
   return {
     controller: createBackgroundController(deps),
     deps,
     tabs,
+    recreateController: (overrides?: Partial<BackgroundDeps>) =>
+      createBackgroundController(makeDeps(overrides)),
     getSettingsSync: () => settings,
     setSettingsSync: (next: BlockerSettings) => {
       settings = next;
     },
     getTotalBlockedSync: () => totalBlockedCount,
     getTabStatsSync: (tabId: number) => tabStatsMap.get(tabId),
+    getPersistedDnrFailedSync: () => persistedDnrSyncFailed,
   };
 }
 
@@ -267,8 +278,8 @@ describe('background controller security and concurrency', () => {
     expect(state.currentTab.allowlisted).toBe(false);
   });
 
-  it('serializes concurrent network block events per tab without losing counts', async () => {
-    const { controller, getTabStatsSync } = createHarness();
+  it('coalesces concurrent network block events per tab without losing counts (L3)', async () => {
+    const { controller, deps, getTabStatsSync } = createHarness();
 
     await Promise.all(
       Array.from({ length: 10 }, (_, idx) =>
@@ -289,6 +300,8 @@ describe('background controller security and concurrency', () => {
     expect(stats?.networkLogs[0].category).toBe('global_ad');
     expect(stats?.networkLogs[0].resourceType).toBe('script');
     expect('url' in (stats as object)).toBe(false);
+    // Burst coalescing writes far fewer times than 10 individual events
+    expect((deps.setTabStats as ReturnType<typeof vi.fn>).mock.calls.length).toBeLessThan(10);
   });
 
   it('caps stored network logs per tab while preserving total networkBlocked count', async () => {
@@ -405,13 +418,20 @@ describe('background controller security and concurrency', () => {
     });
   });
 
-  it('prevents stat resurrection after tab close and drops stale navigation events (M4)', async () => {
-    const { controller, deps, getTabStatsSync } = createHarness();
+  it('prevents stat resurrection after tab close and preserves state across SW restarts (M3/M4)', async () => {
+    const { controller, deps, recreateController, getTabStatsSync, getPersistedDnrFailedSync } =
+      createHarness();
+
+    let enteredGetTab!: () => void;
+    const getTabEntered = new Promise<void>((resolve) => {
+      enteredGetTab = resolve;
+    });
     let releaseGetTab!: () => void;
     const paused = new Promise<void>((resolve) => {
       releaseGetTab = resolve;
     });
     deps.getTab = vi.fn(async () => {
+      enteredGetTab();
       await paused;
       return makeTab(1, 'https://news.example.com/article');
     });
@@ -422,36 +442,132 @@ describe('background controller security and concurrency', () => {
       url: 'https://doubleclick.net/late.js',
       resourceType: 'script',
     });
+    await getTabEntered;
     const removePromise = controller.handleTabRemoved(1);
     releaseGetTab();
     await Promise.all([inFlightMatch, removePromise]);
+    expect(deps.getTab).toHaveBeenCalledWith(1);
     expect(getTabStatsSync(1)).toBeUndefined();
 
-    // Navigation bump invalidates stale updates cleanly
+    // Populate tab 1 with generation 1, network block 1, cosmetic 2, then simulate SW restart
     deps.getTab = vi.fn(async () => makeTab(1, 'https://other.example/page'));
     await controller.handleTabUpdated(1, 'https://other.example/page');
-    expect(getTabStatsSync(1)?.hostname).toBe('other.example');
-    expect(getTabStatsSync(1)?.generation).toBeGreaterThan(0);
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/ad.js',
+      resourceType: 'script',
+    });
+    await controller.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 2 },
+      {
+        id: EXT_ID,
+        frameId: 0,
+        url: 'https://other.example/page',
+        tab: makeTab(1, 'https://other.example/page'),
+      },
+    );
+    expect(getTabStatsSync(1)?.generation).toBe(1);
+
+    // Trigger persistent DNR failure before SW restart
+    deps.syncDnrRules = vi.fn(async () => {
+      throw new Error('DNR_FAIL');
+    });
+    await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: true, tabId: 1 },
+      POPUP_SENDER,
+    );
+    expect(getPersistedDnrFailedSync()).toBe(true);
+
+    // Restart SW on the same session store while DNR still fails
+    const restartedFailing = recreateController({
+      getTab: vi.fn(async () => makeTab(1, 'https://other.example/page')),
+      syncDnrRules: vi.fn(async () => {
+        throw new Error('STILL_FAILING');
+      }),
+    });
+    const popupAfterRestartFail = (await restartedFailing.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(popupAfterRestartFail.dnrSyncFailed).toBe(true);
+    expect(popupAfterRestartFail.currentTab.networkBlocked).toBe(1);
+    expect(popupAfterRestartFail.currentTab.cosmeticHidden).toBe(2);
+
+    // Restart SW again once DNR recovers -> clears dnrSyncFailed and preserves tab stats
+    const restartedOk = recreateController({
+      getTab: vi.fn(async () => makeTab(1, 'https://other.example/page')),
+      syncDnrRules: vi.fn(async () => undefined),
+    });
+    const popupAfterRecovery = (await restartedOk.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(popupAfterRecovery.dnrSyncFailed).toBe(false);
+    expect(getPersistedDnrFailedSync()).toBe(false);
+    expect(popupAfterRecovery.currentTab.networkBlocked).toBe(1);
+    expect(popupAfterRecovery.currentTab.cosmeticHidden).toBe(2);
   });
 
-  it('serializes RESET_TOTAL_COUNT after any in-flight flush (I1) and supports fallback badge', async () => {
-    const { controller, deps, getTotalBlockedSync } = createHarness({
+  it('discards late cosmetic/network reports from retired same-host documentId (Low M4)', async () => {
+    const { controller, getTabStatsSync } = createHarness();
+
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    await controller.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 3 },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(3);
+
+    // Same-host navigation -> new documentId doc-2 retires doc-1
+    await controller.handleTabUpdated(1, 'https://news.example.com/article-2');
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-2' },
+    );
+    await controller.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 9 },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(0);
+
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/old.js',
+      resourceType: 'script',
+      documentId: 'doc-1',
+    });
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(0);
+  });
+
+  it('separates total count resets by generation (I1) and supports fallback badge', async () => {
+    const { controller, deps, getTotalBlockedSync, setSettingsSync } = createHarness({
       totalBlockedCount: 10,
       hasFeedbackListener: false,
     });
+    void setSettingsSync;
 
+    let enteredSetTotal!: () => void;
+    const setTotalEntered = new Promise<void>((resolve) => {
+      enteredSetTotal = resolve;
+    });
     let releaseSetTotal!: () => void;
     const setGate = new Promise<void>((resolve) => {
       releaseSetTotal = resolve;
     });
+    const origSetTotal = deps.setTotalBlockedCount;
     let firstWrite = true;
     deps.setTotalBlockedCount = vi.fn(async (count) => {
       if (firstWrite) {
         firstWrite = false;
+        enteredSetTotal();
         await setGate;
       }
-      await Promise.resolve();
-      void count;
+      await origSetTotal(count);
     });
 
     await controller.initialize();
@@ -466,12 +582,60 @@ describe('background controller security and concurrency', () => {
       resourceType: 'script',
     });
     const flushPromise = controller.handleRuntimeMessage({ type: 'GET_POPUP_STATE' }, POPUP_SENDER);
+    await setTotalEntered;
     const resetPromise = controller.handleRuntimeMessage({ type: 'RESET_TOTAL_COUNT' }, POPUP_SENDER);
+    // A brand-new event arriving during the reset wait must be preserved (0 -> 1)
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/after-reset.js',
+      resourceType: 'script',
+    });
     releaseSetTotal();
     await Promise.all([flushPromise, resetPromise]);
 
-    expect(deps.resetTotalBlockedCount).toHaveBeenCalled();
-    expect(getTotalBlockedSync()).toBe(0);
+    const afterPopup = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE' },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(afterPopup.totalBlockedCount).toBe(1);
+    expect(getTotalBlockedSync()).toBe(1);
+
+    // Slow pre-reset event whose getTab finishes AFTER reset must NOT flip 0 back to 1
+    let enteredSlowGetTab!: () => void;
+    const slowGetTabEntered = new Promise<void>((resolve) => {
+      enteredSlowGetTab = resolve;
+    });
+    let releaseSlowGetTab!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlowGetTab = resolve;
+    });
+    deps.getTab = vi.fn(async () => {
+      enteredSlowGetTab();
+      await slowGate;
+      return makeTab(1, 'https://news.example.com/article');
+    });
+
+    const slowPreReset = controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/pre-reset.js',
+      resourceType: 'script',
+    });
+    await slowGetTabEntered;
+    const slowResetPromise = controller.handleRuntimeMessage(
+      { type: 'RESET_TOTAL_COUNT' },
+      POPUP_SENDER,
+    );
+    releaseSlowGetTab();
+    await Promise.all([slowPreReset, slowResetPromise]);
+
+    deps.getTab = vi.fn(async () => makeTab(1, 'https://news.example.com/article'));
+    const finalPopup = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE' },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(finalPopup.totalBlockedCount).toBe(0);
   });
 
   it('restricts GET_TAB_BLOCK_LOGS to extension pages and supports popup summaries & fallback', async () => {

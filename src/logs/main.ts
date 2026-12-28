@@ -230,6 +230,24 @@ export function initLogsPage(doc: Document = document, search: string = window.l
     renderFilteredLogs();
   }
 
+  function showLoadingState(): void {
+    latestState = null;
+    logDomainEl.textContent = '-';
+    totalCountEl.textContent = '0';
+    networkCountEl.textContent = '0';
+    cosmeticCountEl.textContent = '0';
+    networkVisibleCountEl.textContent = '0';
+    cosmeticVisibleCountEl.textContent = '0';
+    fallbackNoticeEl.classList.add('hidden');
+    statusBadgeEl.classList.remove('is-allowlisted');
+    statusBadgeEl.classList.add('is-disabled');
+    statusBadgeEl.textContent = '読み込み中...';
+    networkLogListEl.replaceChildren();
+    cosmeticDetailListEl.replaceChildren();
+    networkLogEmptyEl.classList.add('hidden');
+    cosmeticDetailEmptyEl.classList.add('hidden');
+  }
+
   function showErrorState(): void {
     latestState = null;
     logDomainEl.textContent = '-';
@@ -270,11 +288,7 @@ export function initLogsPage(doc: Document = document, search: string = window.l
       return;
     }
     selectedTabId = parsed;
-    latestState = null;
-    networkLogListEl.replaceChildren();
-    cosmeticDetailListEl.replaceChildren();
-    networkVisibleCountEl.textContent = '0';
-    cosmeticVisibleCountEl.textContent = '0';
+    showLoadingState();
     if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
       const nextUrl = `${window.location.pathname}?tabId=${parsed}`;
       window.history.replaceState(null, '', nextUrl);

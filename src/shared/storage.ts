@@ -7,6 +7,7 @@ import {
 } from './types.js';
 
 export const SETTINGS_KEY = 'blockerSettings';
+export const DNR_SYNC_STATE_KEY = 'dnrSyncState';
 const TOTAL_BLOCKED_KEY = 'totalBlockedCount';
 const TAB_STATS_PREFIX = 'tabStats:';
 const textEncoder = new TextEncoder();
@@ -106,9 +107,30 @@ export async function getTabStats(tabId: number): Promise<TabStats | null> {
       stats.generation >= 0
         ? stats.generation
         : 0,
+    ...(typeof stats.documentId === 'string' && stats.documentId.length > 0
+      ? { documentId: stats.documentId }
+      : {}),
     networkLogs: Array.isArray(stats.networkLogs) ? stats.networkLogs : [],
     cosmeticDetails: Array.isArray(stats.cosmeticDetails) ? stats.cosmeticDetails : [],
   };
+}
+
+export async function getDnrSyncFailed(): Promise<boolean> {
+  try {
+    const stored = await chrome.storage.session.get(DNR_SYNC_STATE_KEY);
+    const raw = stored[DNR_SYNC_STATE_KEY] as { failed?: unknown } | undefined;
+    return Boolean(raw?.failed);
+  } catch {
+    return false;
+  }
+}
+
+export async function setDnrSyncFailed(failed: boolean): Promise<void> {
+  try {
+    await chrome.storage.session.set({ [DNR_SYNC_STATE_KEY]: { failed } });
+  } catch {
+    // Avoid crashing the Service Worker if session storage is unavailable.
+  }
 }
 
 export async function setTabStats(stats: TabStats): Promise<void> {
