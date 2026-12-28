@@ -10,6 +10,78 @@ export type DnrSyncApi = Pick<
   'updateEnabledRulesets' | 'getDynamicRules' | 'updateDynamicRules'
 >;
 
+export type DnrVerifyApi = Pick<
+  typeof chrome.declarativeNetRequest,
+  'getEnabledRulesets' | 'getDynamicRules'
+>;
+
+function sortedCopy(values: readonly string[] | undefined): string[] {
+  return values ? [...values].sort() : [];
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((val, idx) => val === b[idx]);
+}
+
+function areDynamicRulesMatching(
+  actual: readonly chrome.declarativeNetRequest.Rule[],
+  expected: readonly chrome.declarativeNetRequest.Rule[],
+): boolean {
+  if (actual.length !== expected.length) {
+    return false;
+  }
+  const actualById = new Map(actual.map((rule) => [rule.id, rule]));
+  for (const exp of expected) {
+    const act = actualById.get(exp.id);
+    if (!act) {
+      return false;
+    }
+    if (act.priority !== exp.priority || act.action.type !== exp.action.type) {
+      return false;
+    }
+    if (
+      !sameStringArray(
+        sortedCopy(act.condition.requestDomains),
+        sortedCopy(exp.condition.requestDomains),
+      )
+    ) {
+      return false;
+    }
+    if (
+      !sameStringArray(
+        sortedCopy(act.condition.resourceTypes),
+        sortedCopy(exp.condition.resourceTypes),
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Checks whether live Chrome DNR static ruleset and dynamic allowlist rules match saved settings.
+ */
+export async function isDnrStateSynced(
+  settings: BlockerSettings,
+  dnrApi: DnrVerifyApi = chrome.declarativeNetRequest,
+): Promise<boolean> {
+  try {
+    const [enabledRulesets, actualDynamicRules] = await Promise.all([
+      dnrApi.getEnabledRulesets(),
+      dnrApi.getDynamicRules(),
+    ]);
+    const isStaticEnabled = enabledRulesets.includes(STATIC_RULESET_ID);
+    if (isStaticEnabled !== settings.enabled) {
+      return false;
+    }
+    const expectedDynamicRules = buildAllowlistDynamicRules(settings.allowlist);
+    return areDynamicRulesMatching(actualDynamicRules, expectedDynamicRules);
+  } catch {
+    return false;
+  }
+}
+
 let syncQueue: Promise<void> = Promise.resolve();
 
 /**

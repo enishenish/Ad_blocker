@@ -232,7 +232,7 @@ sequenceDiagram
 | 第 1 層（誤検知・ルール） | `npm test` | [rules.test.ts](../tests/rules.test.ts) | DNR ルール整合性、ルールメタデータ参照、主要正常サイト（`yimg.jp`, `google.com`, `yahoo.co.jp`, `github.com` 等）の非誤爆回帰 |
 | 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.ts](../tests/popup.test.ts), [logs.test.ts](../tests/logs.test.ts) | `happy-dom` 上での CSS 注入/解除、セレクタ別計測、Popup UI / ログページ表示・フィルタ・タブ切替・XSS 耐性・フォールバック/エラー状態 |
 | 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイルおよび `dist/logs/index.html` 実在、`web_accessible_resources` 非公開、PNG マジックバイト、`content.js` の `import` ゼロ、`ad_rules.json` 検証 |
-| 第 2 層（ローカル一括） | `npm run check` | `lint` + `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（ESLint セキュリティルール + 9 テストファイル・39 テスト） |
+| 第 2 層（ローカル一括） | `npm run check` | `lint` + `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（ESLint セキュリティルール + 9 テストファイル・43 テスト） |
 | 第 3 層（CI） | GitHub Actions | [ci.yml](../.github/workflows/ci.yml) | `main` への push / PR ごとに `npm run check` と E2E を自動実行 |
 | 第 4 層（実ブラウザ E2E） | `npm run test:e2e` | [extension.spec.ts](../tests/e2e/extension.spec.ts) | 実 Chromium に `dist/` を読み込み、ローカル HTTP サーバ上で `ERR_BLOCKED_BY_CLIENT`、広告枠非表示、Popup 操作連動、遮断ログ詳細表示/クエリ除外/フィルタを自動検証 |
 

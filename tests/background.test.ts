@@ -509,8 +509,8 @@ describe('background controller security and concurrency', () => {
     expect(popupAfterRecovery.currentTab.cosmeticHidden).toBe(2);
   });
 
-  it('discards late cosmetic/network reports from retired same-host documentId (Low M4)', async () => {
-    const { controller, getTabStatsSync } = createHarness();
+  it('discards late cosmetic/network reports from retired same-host documentId and keeps SPA/subframes (Low M4)', async () => {
+    const { controller, recreateController, getTabStatsSync } = createHarness();
 
     await controller.handleRuntimeMessage(
       { type: 'GET_CONTENT_STATE' },
@@ -522,12 +522,18 @@ describe('background controller security and concurrency', () => {
     );
     expect(getTabStatsSync(1)?.cosmeticHidden).toBe(3);
 
-    // Same-host navigation -> new documentId doc-2 retires doc-1
-    await controller.handleTabUpdated(1, 'https://news.example.com/article-2');
+    // SPA URL-only update (isNavigation=false) preserves stats and active documentId
+    await controller.handleTabUpdated(1, 'https://news.example.com/step-2', false, false);
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(3);
+    expect(getTabStatsSync(1)?.documentId).toBe('doc-1');
+
+    // Same-host full navigation -> new documentId doc-2 retires doc-1
+    await controller.handleTabUpdated(1, 'https://news.example.com/article-2', false, true);
     await controller.handleRuntimeMessage(
       { type: 'GET_CONTENT_STATE' },
       { ...CONTENT_SENDER, documentId: 'doc-2' },
     );
+    // Late stale doc-1 report arrives BEFORE doc-2's valid report -> must NOT pollute doc-2
     await controller.handleRuntimeMessage(
       { type: 'REPORT_COSMETIC_COUNT', count: 9 },
       { ...CONTENT_SENDER, documentId: 'doc-1' },
@@ -540,8 +546,207 @@ describe('background controller security and concurrency', () => {
       url: 'https://doubleclick.net/old.js',
       resourceType: 'script',
       documentId: 'doc-1',
+      frameId: 0,
     });
     expect(getTabStatsSync(1)?.networkBlocked).toBe(0);
+
+    // Legitimate doc-2 cosmetic + top-level and subframe network requests ALL count
+    await controller.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 4 },
+      { ...CONTENT_SENDER, documentId: 'doc-2' },
+    );
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/top.js',
+      resourceType: 'script',
+      documentId: 'doc-2',
+      frameId: 0,
+    });
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/sub.js',
+      resourceType: 'script',
+      documentId: 'subframe-doc-9',
+      frameId: 5,
+    });
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(4);
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(2);
+
+    // SW restart + same-host nav with doc-3 rejects late doc-2 report
+    const restarted = recreateController();
+    await restarted.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-3' },
+    );
+    await restarted.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 9 },
+      { ...CONTENT_SENDER, documentId: 'doc-2' },
+    );
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(0);
+    expect(getTabStatsSync(1)?.documentId).toBe('doc-3');
+  });
+
+  it('verifies live DNR state when dnrSyncState persistence failed and keeps badges synced (M3)', async () => {
+    const { recreateController } = createHarness();
+
+    // Simulate SW restart where persisted dnrSyncFailed is false (e.g., storage.session write failed),
+    // but live DNR rules actually do not match settings.
+    const setBadgeTextFail = vi.fn(async () => undefined);
+    const restartedFail = recreateController({
+      getDnrSyncFailed: vi.fn(async () => false),
+      verifyDnrSynced: vi.fn(async () => false),
+      syncDnrRules: vi.fn(async () => {
+        throw new Error('DNR_STILL_BROKEN');
+      }),
+      setBadgeText: setBadgeTextFail,
+    });
+
+    await restartedFail.handleTabUpdated(1, 'https://news.example.com/article', false, true);
+    expect(setBadgeTextFail).toHaveBeenCalledWith({ tabId: 1, text: '!' });
+
+    const popupFail = (await restartedFail.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(popupFail.dnrSyncFailed).toBe(true);
+
+    // Another restart once DNR recovers -> clears '!' badge via broadcastContentState
+    const setBadgeTextOk = vi.fn(async () => undefined);
+    const restartedRecover = recreateController({
+      getDnrSyncFailed: vi.fn(async () => false),
+      verifyDnrSynced: vi.fn(async () => false),
+      syncDnrRules: vi.fn(async () => undefined),
+      setBadgeText: setBadgeTextOk,
+    });
+
+    const logsRecovered = (await restartedRecover.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    expect(logsRecovered.dnrSyncFailed).toBe(false);
+    expect(setBadgeTextOk).toHaveBeenCalledWith({ tabId: 1, text: '' });
+  });
+
+  it('preserves full counts and newest 100 logs on >100 bursts and isolates epochs (L3)', async () => {
+    const { controller, deps, getTabStatsSync } = createHarness();
+
+    await Promise.all(
+      Array.from({ length: 115 }, (_, idx) =>
+        controller.handleRuleMatched({
+          tabId: 1,
+          ruleId: 1,
+          url: `https://doubleclick.net/burst-${idx + 1}.js`,
+          resourceType: 'script',
+          timeStamp: 10000 + idx + 1,
+        }),
+      ),
+    );
+    const popupAfterBurst = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+
+    const stats = getTabStatsSync(1);
+    expect(stats?.networkBlocked).toBe(115);
+    expect(popupAfterBurst.totalBlockedCount).toBe(115);
+    expect(stats?.networkLogs).toHaveLength(MAX_NETWORK_LOGS_PER_TAB);
+    expect(stats?.networkLogs[0].timestamp).toBe(10115);
+
+    // Pre-navigation paused drain must NOT consume a post-navigation batch
+    let enteredFirstGetTab!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      enteredFirstGetTab = resolve;
+    });
+    let releaseFirstGetTab!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirstGetTab = resolve;
+    });
+    let firstCall = true;
+    deps.getTab = vi.fn(async () => {
+      if (firstCall) {
+        firstCall = false;
+        enteredFirstGetTab();
+        await firstGate;
+      }
+      return makeTab(1, 'https://news.example.com/page-2');
+    });
+
+    const preNavMatch = controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/pre.js',
+      resourceType: 'script',
+      timeStamp: 20001,
+    });
+    await firstEntered;
+    const navPromise = controller.handleTabUpdated(1, 'https://news.example.com/page-2', false, true);
+    const postNavMatch = controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/post.js',
+      resourceType: 'script',
+      timeStamp: 20002,
+    });
+    releaseFirstGetTab();
+    await Promise.all([preNavMatch, navPromise, postNavMatch]);
+
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(1);
+    expect(getTabStatsSync(1)?.networkLogs[0].timestamp).toBe(20002);
+  });
+
+  it('pins flush generations so multiple queued flushes before reset never eat post-reset deltas (I1)', async () => {
+    const { controller, deps, getTotalBlockedSync } = createHarness({
+      totalBlockedCount: 10,
+    });
+
+    let enteredFirstWrite!: () => void;
+    const firstWriteEntered = new Promise<void>((resolve) => {
+      enteredFirstWrite = resolve;
+    });
+    let releaseFirstWrite!: () => void;
+    const firstWriteGate = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    const origSetTotal = deps.setTotalBlockedCount;
+    let first = true;
+    deps.setTotalBlockedCount = vi.fn(async (count) => {
+      if (first) {
+        first = false;
+        enteredFirstWrite();
+        await firstWriteGate;
+      }
+      await origSetTotal(count);
+    });
+
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/a.js',
+      resourceType: 'script',
+    });
+    const flush1 = controller.handleRuntimeMessage({ type: 'GET_POPUP_STATE' }, POPUP_SENDER);
+    await firstWriteEntered;
+    // Queue a second pre-reset flush while flush1 is paused
+    const flush2 = controller.handleRuntimeMessage({ type: 'GET_POPUP_STATE' }, POPUP_SENDER);
+    const resetPromise = controller.handleRuntimeMessage({ type: 'RESET_TOTAL_COUNT' }, POPUP_SENDER);
+    // Post-reset event arriving while reset is waiting must survive as 1 (not 0)
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/post-reset.js',
+      resourceType: 'script',
+    });
+    releaseFirstWrite();
+    await Promise.all([flush1, flush2, resetPromise]);
+
+    const finalState = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE' },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(finalState.totalBlockedCount).toBe(1);
+    expect(getTotalBlockedSync()).toBe(1);
   });
 
   it('separates total count resets by generation (I1) and supports fallback badge', async () => {

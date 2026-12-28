@@ -13,7 +13,7 @@ import {
 } from '../shared/storage.js';
 import { RuntimeMessage, STATIC_RULESET_ID } from '../shared/types.js';
 import { createBackgroundController } from './controller.js';
-import { syncDnrRules } from './dnrManager.js';
+import { isDnrStateSynced, syncDnrRules } from './dnrManager.js';
 
 const controller = createBackgroundController({
   runtimeId: chrome.runtime.id,
@@ -27,6 +27,7 @@ const controller = createBackgroundController({
   deleteTabStats,
   getDnrSyncFailed,
   setDnrSyncFailed,
+  verifyDnrSynced: isDnrStateSynced,
   syncDnrRules,
   hasFeedbackListener: () => Boolean(chrome.declarativeNetRequest.onRuleMatchedDebug),
   setExtensionActionOptions: (options) =>
@@ -68,6 +69,7 @@ if (chrome.declarativeNetRequest.onRuleMatchedDebug) {
       resourceType: info.request.type,
       timeStamp: Date.now(),
       documentId: (info.request as { documentId?: string }).documentId,
+      frameId: info.request.frameId,
     });
   });
 }
@@ -77,7 +79,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     return;
   }
   const url = changeInfo.url ?? tab.url ?? '';
-  void controller.handleTabUpdated(tabId, url, Boolean(tab.incognito));
+  void controller.handleTabUpdated(
+    tabId,
+    url,
+    Boolean(tab.incognito),
+    changeInfo.status === 'loading',
+  );
 });
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {

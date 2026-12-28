@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildAllowlistDynamicRules,
   DnrSyncApi,
+  DnrVerifyApi,
+  isDnrStateSynced,
   syncDnrRules,
 } from '../src/background/dnrManager.js';
 import { ALLOWLIST_RULE_ID_BASE, STATIC_RULESET_ID } from '../src/shared/types.js';
@@ -47,5 +49,32 @@ describe('dnrManager', () => {
     expect(dnrApi.updateEnabledRulesets).toHaveBeenLastCalledWith({
       disableRulesetIds: [STATIC_RULESET_ID],
     });
+  });
+
+  it('verifies live DNR static ruleset and dynamic allowlist rules against settings', async () => {
+    const settings = { enabled: true, allowlist: ['example.com'] };
+    const matchingApi: DnrVerifyApi = {
+      getEnabledRulesets: vi.fn().mockResolvedValue([STATIC_RULESET_ID]),
+      getDynamicRules: vi.fn().mockResolvedValue(buildAllowlistDynamicRules(['example.com'])),
+    };
+    expect(await isDnrStateSynced(settings, matchingApi)).toBe(true);
+
+    const staticDisabledApi: DnrVerifyApi = {
+      getEnabledRulesets: vi.fn().mockResolvedValue([]),
+      getDynamicRules: vi.fn().mockResolvedValue(buildAllowlistDynamicRules(['example.com'])),
+    };
+    expect(await isDnrStateSynced(settings, staticDisabledApi)).toBe(false);
+
+    const dynamicMismatchApi: DnrVerifyApi = {
+      getEnabledRulesets: vi.fn().mockResolvedValue([STATIC_RULESET_ID]),
+      getDynamicRules: vi.fn().mockResolvedValue([]),
+    };
+    expect(await isDnrStateSynced(settings, dynamicMismatchApi)).toBe(false);
+
+    const throwingApi: DnrVerifyApi = {
+      getEnabledRulesets: vi.fn().mockRejectedValue(new Error('DNR_READ_FAIL')),
+      getDynamicRules: vi.fn().mockResolvedValue([]),
+    };
+    expect(await isDnrStateSynced(settings, throwingApi)).toBe(false);
   });
 });
