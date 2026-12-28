@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Simple AdBlocker",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "軽量・実用的な広告ブロッカー（ネットワーク広告ブロック & 広告枠非表示）",
   "incognito": "not_allowed",
   "icons": {
