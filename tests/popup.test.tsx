@@ -223,9 +223,15 @@ describe('popup UI', () => {
     expect(document.getElementById('blocked-preview-empty')?.textContent).toBe('対象外のページです');
   });
 
-  it('disables reset button, hides reload banner on failed toggle, and drops out-of-order responses', async () => {
-    let resolveSlowToggle!: (val: PopupState) => void;
-    let shouldFailToggle = true;
+  it('disables competing controls while mutating and keeps reload banner on subsequent reset', async () => {
+    let resolveGlobalOff!: (val: PopupState) => void;
+    let resolveReset!: (val: PopupState) => void;
+    const stateAfterOff = createState({
+      enabled: false,
+      allowlist: ['example.com'],
+      totalBlockedCount: 42,
+      currentTab: { ...createState().currentTab, allowlisted: false },
+    });
 
     vi.stubGlobal('chrome', {
       runtime: {
@@ -233,21 +239,92 @@ describe('popup UI', () => {
           if (msg.type === 'GET_POPUP_STATE') {
             return Promise.resolve(
               createState({
-                allowlist: [],
+                enabled: true,
+                allowlist: ['example.com'],
                 currentTab: { ...createState().currentTab, allowlisted: false },
               }),
             );
           }
-          if (msg.type === 'TOGGLE_ALLOWLIST') {
-            if (shouldFailToggle) {
-              return Promise.resolve({ error: 'FAIL' });
-            }
+          if (msg.type === 'SET_GLOBAL_ENABLED') {
             return new Promise<PopupState>((resolve) => {
-              resolveSlowToggle = resolve;
+              resolveGlobalOff = resolve;
             });
           }
           if (msg.type === 'RESET_TOTAL_COUNT') {
-            return Promise.resolve(createState({ totalBlockedCount: 0, allowlist: [] }));
+            return new Promise<PopupState>((resolve) => {
+              resolveReset = resolve;
+            });
+          }
+          return Promise.resolve(createState());
+        }),
+        getURL: (p: string) => `chrome-extension://ext-id-123/${p}`,
+      },
+      tabs: { reload: vi.fn(async () => undefined), create: vi.fn(async () => undefined) },
+    });
+
+    await renderPopup('?tabId=7');
+    const globalToggle = document.getElementById('global-toggle') as HTMLInputElement;
+    const allowlistToggle = document.getElementById('allowlist-toggle') as HTMLInputElement;
+    const resetBtn = document.getElementById('reset-total-btn') as HTMLButtonElement;
+    const removeBtn = document.querySelector<HTMLButtonElement>('.remove-btn') as HTMLButtonElement;
+
+    await act(async () => {
+      globalToggle.click();
+    });
+    // While global OFF is pending, competing mutations must be disabled
+    expect(globalToggle.disabled).toBe(true);
+    expect(allowlistToggle.disabled).toBe(true);
+    expect(resetBtn.disabled).toBe(true);
+    expect(removeBtn.disabled).toBe(true);
+
+    await act(async () => {
+      resolveGlobalOff(stateAfterOff);
+    });
+    await vi.waitFor(() => {
+      expect(document.getElementById('status-badge')?.textContent).toContain('停止中');
+    });
+    expect(document.getElementById('reload-banner')?.classList.contains('hidden')).toBe(false);
+    expect(resetBtn.disabled).toBe(false);
+
+    // Subsequent reset must preserve enabled=false status and reload banner
+    await act(async () => {
+      resetBtn.click();
+    });
+    expect(resetBtn.disabled).toBe(true);
+    await act(async () => {
+      resolveReset({ ...stateAfterOff, totalBlockedCount: 0 });
+    });
+    await vi.waitFor(() => {
+      expect(document.getElementById('total-blocked-count')?.textContent).toBe('0');
+    });
+    expect(document.getElementById('status-badge')?.textContent).toContain('停止中');
+    expect(document.getElementById('reload-banner')?.classList.contains('hidden')).toBe(false);
+  });
+
+  it('hides reload banner and disables remove/reset buttons when a subsequent action fails', async () => {
+    let shouldFailNext = false;
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
+          if (msg.type === 'GET_POPUP_STATE') {
+            return Promise.resolve(
+              createState({
+                allowlist: ['example.com'],
+                currentTab: { ...createState().currentTab, allowlisted: false },
+              }),
+            );
+          }
+          if (shouldFailNext) {
+            return Promise.resolve({ error: 'FAIL' });
+          }
+          if (msg.type === 'TOGGLE_ALLOWLIST') {
+            return Promise.resolve(
+              createState({
+                allowlist: ['example.com', 'news.example.com'],
+                currentTab: { ...createState().currentTab, allowlisted: true },
+              }),
+            );
           }
           return Promise.resolve(createState());
         }),
@@ -258,38 +335,31 @@ describe('popup UI', () => {
 
     await renderPopup('?tabId=7');
     const allowlistToggle = document.getElementById('allowlist-toggle') as HTMLInputElement;
-    expect((document.getElementById('reset-total-btn') as HTMLButtonElement).disabled).toBe(false);
 
-    // Failed toggle must show error, disable reset button, and keep reload banner hidden
+    // 1. First mutation succeeds -> reload banner becomes visible
     await act(async () => {
       allowlistToggle.click();
     });
     await vi.waitFor(() => {
-      expect(document.getElementById('status-badge')?.textContent).toContain('通信エラー');
+      expect(document.getElementById('status-badge')?.textContent).toContain('このサイトを許可中');
     });
-    expect((document.getElementById('reset-total-btn') as HTMLButtonElement).disabled).toBe(true);
-    expect(document.getElementById('reload-banner')?.classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('reload-banner')?.classList.contains('hidden')).toBe(false);
 
-    // Out-of-order response: slow TOGGLE_ALLOWLIST resolving after fast RESET_TOTAL_COUNT must be ignored
-    shouldFailToggle = false;
-    await renderPopup('?tabId=7');
-    const slowToggle = document.getElementById('allowlist-toggle') as HTMLInputElement;
-    const resetBtn = document.getElementById('reset-total-btn') as HTMLButtonElement;
-
+    // 2. Subsequent mutation fails -> error badge, reload banner hidden, reset & remove disabled
+    shouldFailNext = true;
     await act(async () => {
-      slowToggle.click();
-    });
-    await act(async () => {
-      resetBtn.click();
+      (document.getElementById('reset-total-btn') as HTMLButtonElement).click();
     });
     await vi.waitFor(() => {
-      expect(document.getElementById('total-blocked-count')?.textContent).toBe('0');
+      expect(document.getElementById('status-badge')?.textContent).toContain('通信エラー');
     });
-
-    await act(async () => {
-      resolveSlowToggle(createState({ totalBlockedCount: 999 }));
-    });
-    expect(document.getElementById('total-blocked-count')?.textContent).toBe('0');
     expect(document.getElementById('reload-banner')?.classList.contains('hidden')).toBe(true);
+    expect((document.getElementById('reset-total-btn') as HTMLButtonElement).disabled).toBe(true);
+    const removeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.remove-btn'));
+    expect(removeButtons.length).toBeGreaterThan(0);
+    for (const btn of removeButtons) {
+      expect(btn.disabled).toBe(true);
+    }
+    expect((document.getElementById('reload-btn') as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -64,9 +64,12 @@ export function PopupApp({ search = '' }: PopupAppProps) {
   const requestedTabId = getRequestedTabId(search);
   const [state, setState] = useState<PopupState | null>(null);
   const [hasError, setHasError] = useState(false);
+  const [isMutating, setIsMutating] = useState(false);
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(() => resolveInitialTheme());
-  const actionSeqRef = useRef(0);
+  const pendingMutationsRef = useRef(0);
+  const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const mutationEpochRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -75,40 +78,72 @@ export function PopupApp({ search = '' }: PopupAppProps) {
 
   useEffect(() => subscribeThemeChange(setTheme), []);
 
-  const runAction = useCallback(
-    async (
+  const enqueueMutation = useCallback(
+    (
       message: PopupToBackgroundMessage,
       options?: { markReloadNeeded?: boolean },
     ): Promise<void> => {
-      const seq = ++actionSeqRef.current;
-      try {
-        const next = await sendPopupMessage(message);
-        if (!mountedRef.current || seq !== actionSeqRef.current) {
+      mutationEpochRef.current += 1;
+      pendingMutationsRef.current += 1;
+      setIsMutating(true);
+
+      const nextTask = mutationQueueRef.current.then(async () => {
+        if (!mountedRef.current) {
           return;
         }
-        setHasError(false);
-        setState(next);
-        if (options?.markReloadNeeded) {
-          setReloadNeeded(true);
+        try {
+          const next = await sendPopupMessage(message);
+          if (!mountedRef.current) {
+            return;
+          }
+          setHasError(false);
+          setState(next);
+          if (options?.markReloadNeeded) {
+            setReloadNeeded(true);
+          }
+        } catch {
+          if (!mountedRef.current) {
+            return;
+          }
+          setHasError(true);
+          setReloadNeeded(false);
+        } finally {
+          pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
+          if (mountedRef.current && pendingMutationsRef.current === 0) {
+            setIsMutating(false);
+          }
         }
-      } catch {
-        if (!mountedRef.current || seq !== actionSeqRef.current) {
-          return;
-        }
-        setHasError(true);
-      }
+      });
+
+      mutationQueueRef.current = nextTask;
+      return nextTask;
     },
     [],
   );
 
   useEffect(() => {
     mountedRef.current = true;
-    void runAction({ type: 'GET_POPUP_STATE', tabId: requestedTabId });
+    const startEpoch = mutationEpochRef.current;
+    void (async () => {
+      try {
+        const next = await sendPopupMessage({ type: 'GET_POPUP_STATE', tabId: requestedTabId });
+        if (!mountedRef.current || mutationEpochRef.current !== startEpoch) {
+          return;
+        }
+        setHasError(false);
+        setState(next);
+      } catch {
+        if (!mountedRef.current || mutationEpochRef.current !== startEpoch) {
+          return;
+        }
+        setHasError(true);
+      }
+    })();
     return () => {
       mountedRef.current = false;
-      actionSeqRef.current += 1;
+      mutationEpochRef.current += 1;
     };
-  }, [requestedTabId, runAction]);
+  }, [requestedTabId]);
 
   const handleThemeToggle = () => {
     setTheme((prev) => {
@@ -119,7 +154,7 @@ export function PopupApp({ search = '' }: PopupAppProps) {
   };
 
   const handleGlobalChange = (checked: boolean) => {
-    void runAction(
+    void enqueueMutation(
       {
         type: 'SET_GLOBAL_ENABLED',
         enabled: checked,
@@ -134,7 +169,7 @@ export function PopupApp({ search = '' }: PopupAppProps) {
     if (!hostname) {
       return;
     }
-    void runAction(
+    void enqueueMutation(
       {
         type: 'TOGGLE_ALLOWLIST',
         domain: hostname,
@@ -147,7 +182,7 @@ export function PopupApp({ search = '' }: PopupAppProps) {
 
   const handleRemoveAllowlistDomain = (domain: string) => {
     const markReloadNeeded = isHostAllowlisted(state?.currentTab.hostname, [domain]);
-    void runAction(
+    void enqueueMutation(
       {
         type: 'REMOVE_ALLOWLIST_DOMAIN',
         domain,
@@ -171,7 +206,7 @@ export function PopupApp({ search = '' }: PopupAppProps) {
   };
 
   const handleResetTotal = () => {
-    void runAction({ type: 'RESET_TOTAL_COUNT', tabId: requestedTabId });
+    void enqueueMutation({ type: 'RESET_TOTAL_COUNT', tabId: requestedTabId });
   };
 
   const handleOpenLogs = () => {
@@ -220,9 +255,9 @@ export function PopupApp({ search = '' }: PopupAppProps) {
     }
   }
 
-  const controlsDisabled = hasError || !state;
+  const controlsDisabled = hasError || !state || isMutating;
   const allowlistDisabled = controlsDisabled || !supported || !hostname;
-  const showReloadBanner = reloadNeeded && supported;
+  const showReloadBanner = reloadNeeded && supported && !hasError;
 
   const siteHint = supported && hostname
     ? allowlisted
@@ -308,6 +343,7 @@ export function PopupApp({ search = '' }: PopupAppProps) {
             type="button"
             variant="primary"
             className="compact-btn"
+            disabled={controlsDisabled}
             onClick={handleReload}
           >
             再読み込み
@@ -433,6 +469,7 @@ export function PopupApp({ search = '' }: PopupAppProps) {
                   variant="danger"
                   appearance="quiet"
                   className="remove-btn"
+                  disabled={controlsDisabled}
                   aria-label={`${domain} を許可リストから削除`}
                   onClick={() => handleRemoveAllowlistDomain(domain)}
                 >

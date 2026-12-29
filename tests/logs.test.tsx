@@ -319,4 +319,60 @@ describe('blocked logs detail page', () => {
       expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
     });
   });
+
+  it('shows placeholder and clears stale tabId URL when refreshed tab has been closed', async () => {
+    let tab7Closed = false;
+    window.history.replaceState(null, '', '/logs/index.html?tabId=7');
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn(async (msg: PopupToBackgroundMessage) => {
+          if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 7 && tab7Closed) {
+            return {
+              ...tab7State,
+              tabId: null,
+              hostname: null,
+              supported: false,
+              networkBlocked: 0,
+              cosmeticHidden: 0,
+              networkLogs: [],
+              cosmeticDetails: [],
+              openTabs: [{ tabId: 9, title: 'Blog', hostname: 'blog.example.jp', blockedTotal: 1 }],
+            };
+          }
+          if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 9) {
+            return {
+              ...tab9State,
+              openTabs: [{ tabId: 9, title: 'Blog', hostname: 'blog.example.jp', blockedTotal: 1 }],
+            };
+          }
+          return tab7State;
+        }),
+      },
+    });
+
+    await renderLogs('?tabId=7');
+    expect(document.getElementById('log-domain')?.textContent).toBe('news.example.com');
+
+    tab7Closed = true;
+    await act(async () => {
+      (document.getElementById('refresh-btn') as HTMLButtonElement).click();
+    });
+
+    await vi.waitFor(() => {
+      expect(document.getElementById('log-domain')?.textContent).toBe('対象外のページ');
+    });
+    const tabSelect = document.getElementById('tab-select') as HTMLSelectElement;
+    expect(tabSelect.value).toBe('');
+    expect(window.location.search).toBe('');
+
+    // Selecting the sole remaining tab must work cleanly and update URL
+    await act(async () => {
+      setSelectValue(tabSelect, '9');
+    });
+    await vi.waitFor(() => {
+      expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
+    });
+    expect(window.location.search).toBe('?tabId=9');
+  });
 });

@@ -141,6 +141,14 @@ export function LogsApp({ search = '' }: LogsAppProps) {
       setSelectedTabId(next.tabId ?? undefined);
       setHasError(false);
       setIsLoading(false);
+      if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+        const urlTabId = getRequestedTabId(window.location.search);
+        if (next.tabId === null && urlTabId !== undefined) {
+          window.history.replaceState(null, '', window.location.pathname);
+        } else if (next.tabId !== null && urlTabId !== next.tabId) {
+          window.history.replaceState(null, '', `${window.location.pathname}?tabId=${next.tabId}`);
+        }
+      }
     } catch {
       if (seq !== loadSeqRef.current) {
         return;
@@ -219,7 +227,9 @@ export function LogsApp({ search = '' }: LogsAppProps) {
   const hideCosmeticSection = categoryFilter !== 'all' && categoryFilter !== 'cosmetic';
   const showNetworkEmpty = !isLoading && filteredNetwork.length === 0;
   const showCosmeticEmpty = !isLoading && filteredCosmetic.length === 0;
-  const activeSelectValue = selectedTabId !== undefined ? String(selectedTabId) : '';
+  const hasSelectedTabOption =
+    selectedTabId !== undefined && openTabs.some((tab) => tab.tabId === selectedTabId);
+  const activeSelectValue = hasSelectedTabOption ? String(selectedTabId) : '';
 
   return (
     <main className="logs-page">
@@ -247,14 +257,21 @@ export function LogsApp({ search = '' }: LogsAppProps) {
                   {openTabs.length === 0 ? (
                     <option value="">表示可能なタブがありません</option>
                   ) : (
-                    openTabs.map((tab) => {
-                      const labelHost = tab.hostname || tab.title;
-                      return (
-                        <option key={tab.tabId} value={String(tab.tabId)} title={tab.title}>
-                          {`${labelHost} (${tab.blockedTotal}件)`}
+                    <>
+                      {!hasSelectedTabOption && (
+                        <option value="" disabled>
+                          対象タブを選択してください
                         </option>
-                      );
-                    })
+                      )}
+                      {openTabs.map((tab) => {
+                        const labelHost = tab.hostname || tab.title;
+                        return (
+                          <option key={tab.tabId} value={String(tab.tabId)} title={tab.title}>
+                            {`${labelHost} (${tab.blockedTotal}件)`}
+                          </option>
+                        );
+                      })}
+                    </>
                   )}
                 </select>
               </ControlFrame>
