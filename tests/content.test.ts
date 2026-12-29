@@ -117,4 +117,63 @@ describe('content script cosmetic controller', () => {
 
     controller.stopObserver();
   });
+
+  it('ignores APPLY_CONTENT_STATE push when targetHostname does not match current page host', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '<ins class="adsbygoogle"></ins>';
+
+    let pushListener!: (message: unknown, sender: { id?: string }) => void;
+    let resolveInit!: (value: { shouldHide: boolean }) => void;
+
+    const runtime = {
+      id: 'ext-id-123',
+      onMessage: {
+        addListener: (fn: (message: unknown, sender: { id?: string }) => void) => {
+          pushListener = fn;
+        },
+      },
+      sendMessage: vi.fn((msg: { type: string }) => {
+        if (msg.type === 'GET_CONTENT_STATE') {
+          return new Promise<{ shouldHide: boolean }>((resolve) => {
+            resolveInit = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true });
+      }),
+    };
+
+    const { controller, initPromise } = bindContentRuntime(
+      document,
+      runtime,
+      () => 'https://b.example/article',
+    );
+
+    // Stale push for previous host must NOT set hasReceivedPushState or hide/disable current host
+    pushListener(
+      { type: 'APPLY_CONTENT_STATE', shouldHide: false, targetHostname: 'a.example' },
+      { id: 'ext-id-123' },
+    );
+
+    resolveInit({ shouldHide: true });
+    await initPromise;
+    expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).not.toBeNull();
+
+    // Mismatched, non-string, and empty targetHostname pushes must all be ignored
+    for (const targetHostname of ['a.example', 123, '']) {
+      pushListener(
+        { type: 'APPLY_CONTENT_STATE', shouldHide: false, targetHostname },
+        { id: 'ext-id-123' },
+      );
+      expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).not.toBeNull();
+    }
+
+    // Matching targetHostname push applies normally
+    pushListener(
+      { type: 'APPLY_CONTENT_STATE', shouldHide: false, targetHostname: 'b.example' },
+      { id: 'ext-id-123' },
+    );
+    expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).toBeNull();
+
+    controller.stopObserver();
+  });
 });

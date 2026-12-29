@@ -225,7 +225,7 @@ function serializeSettingsKey(settings: BlockerSettings): string {
   const normalizedAllowlist = Array.from(
     new Set(settings.allowlist.map((domain) => normalizeDomain(domain))),
   ).sort();
-  return `${settings.enabled ? '1' : '0'}|${normalizedAllowlist.join(',')}`;
+  return JSON.stringify([settings.enabled, normalizedAllowlist]);
 }
 
 function parseChangedSettingsKey(change: unknown): string | null {
@@ -240,10 +240,18 @@ function parseChangedSettingsKey(change: unknown): string | null {
   if (typeof record.enabled !== 'boolean' || !Array.isArray(record.allowlist)) {
     return null;
   }
-  if (!record.allowlist.every((item): item is string => typeof item === 'string')) {
-    return null;
+  const normalizedAllowlist: string[] = [];
+  for (const item of record.allowlist) {
+    if (typeof item !== 'string') {
+      return null;
+    }
+    const normalized = normalizeDomain(item);
+    if (!isValidDomain(normalized)) {
+      return null;
+    }
+    normalizedAllowlist.push(normalized);
   }
-  return serializeSettingsKey({ enabled: record.enabled, allowlist: record.allowlist });
+  return serializeSettingsKey({ enabled: record.enabled, allowlist: normalizedAllowlist });
 }
 
 export function createBackgroundController(deps: BackgroundDeps) {
@@ -583,11 +591,16 @@ export function createBackgroundController(deps: BackgroundDeps) {
         if (tab.incognito || !isSupportedPageUrl(tab.url)) {
           return;
         }
+        const targetHostname = extractHostname(tab.url);
+        if (!targetHostname) {
+          return;
+        }
         const shouldHide =
-          settings.enabled && !isHostAllowlisted(extractHostname(tab.url), settings.allowlist);
+          settings.enabled && !isHostAllowlisted(targetHostname, settings.allowlist);
         const message: BackgroundToContentMessage = {
           type: 'APPLY_CONTENT_STATE',
           shouldHide,
+          targetHostname,
         };
         try {
           await deps.sendTabMessage(tab.id, message);

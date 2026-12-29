@@ -112,6 +112,7 @@ export type ContentToBackgroundMessage =
 export type BackgroundToContentMessage = {
   type: 'APPLY_CONTENT_STATE';
   shouldHide: boolean;
+  targetHostname?: string;
 };
 
 export type RuntimeMessage =

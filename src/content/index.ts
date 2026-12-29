@@ -1,5 +1,5 @@
 import { buildCosmeticCss, getCosmeticSelectorsForHost } from '../rules/cosmeticSelectors.js';
-import { extractHostname } from '../shared/domain.js';
+import { extractHostname, normalizeDomain } from '../shared/domain.js';
 import {
   BackgroundToContentMessage,
   ContentStateResponse,
@@ -222,6 +222,14 @@ export function bindContentRuntime(
       (message as Partial<BackgroundToContentMessage>).type === 'APPLY_CONTENT_STATE' &&
       typeof (message as { shouldHide?: unknown }).shouldHide === 'boolean'
     ) {
+      const targetHostname = (message as { targetHostname?: unknown }).targetHostname;
+      if (
+        targetHostname !== undefined &&
+        (typeof targetHostname !== 'string' ||
+          extractHostname(getHref()) !== normalizeDomain(targetHostname))
+      ) {
+        return;
+      }
       hasReceivedPushState = true;
       controller.applyState((message as BackgroundToContentMessage).shouldHide);
     }

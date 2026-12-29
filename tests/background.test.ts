@@ -162,6 +162,7 @@ describe('background controller security and concurrency', () => {
     expect(deps.sendTabMessage).toHaveBeenCalledWith(1, {
       type: 'APPLY_CONTENT_STATE',
       shouldHide: false,
+      targetHostname: 'news.example.com',
     });
   });
 
@@ -416,6 +417,7 @@ describe('background controller security and concurrency', () => {
     expect(deps.sendTabMessage).toHaveBeenLastCalledWith(1, {
       type: 'APPLY_CONTENT_STATE',
       shouldHide: false,
+      targetHostname: 'news.example.com',
     });
   });
 
@@ -1235,6 +1237,7 @@ describe('background controller security and concurrency', () => {
     expect(deps.sendTabMessage).toHaveBeenCalledWith(2, {
       type: 'APPLY_CONTENT_STATE',
       shouldHide: false,
+      targetHostname: 'other.example.com',
     });
 
     // After initialize(), matching storage.onChanged must still broadcast APPLY_CONTENT_STATE
@@ -1250,6 +1253,7 @@ describe('background controller security and concurrency', () => {
     expect(initHarness.deps.sendTabMessage).toHaveBeenCalledWith(1, {
       type: 'APPLY_CONTENT_STATE',
       shouldHide: false,
+      targetHostname: 'news.example.com',
     });
   });
 
@@ -1294,6 +1298,97 @@ describe('background controller security and concurrency', () => {
 
     expect(deps.setExtensionActionOptions).toHaveBeenLastCalledWith({
       displayActionCountAsBadgeText: true,
+    });
+  });
+
+  it('attaches targetHostname to APPLY_CONTENT_STATE during cross-domain navigation so stale host allowlist does not leak to new host (P2)', async () => {
+    const { controller, deps, tabs } = createHarness({
+      settings: { enabled: true, allowlist: [] },
+      tabs: [makeTab(1, 'https://a.example/page')],
+    });
+    const badgeStarted = createDeferred<void>();
+    const badgeGate = createDeferred<void>();
+    let pausedOnce = false;
+    deps.setBadgeBackgroundColor = vi.fn(async () => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        badgeStarted.resolve();
+        await badgeGate.promise;
+      }
+    });
+
+    const toggleAllow = controller.handleRuntimeMessage(
+      { type: 'TOGGLE_ALLOWLIST', domain: 'a.example', allowlisted: true, tabId: 1 },
+      POPUP_SENDER,
+    );
+    await badgeStarted.promise;
+
+    // Tab 1 navigates to unprotected host B while badge update for host A is still pending
+    tabs[0] = makeTab(1, 'https://b.example/page');
+    badgeGate.resolve();
+    await toggleAllow;
+
+    expect(deps.sendTabMessage).toHaveBeenCalledWith(1, {
+      type: 'APPLY_CONTENT_STATE',
+      shouldHide: false,
+      targetHostname: 'a.example',
+    });
+  });
+
+  it('rejects malformed allowlist entries in storage.onChanged without colliding with valid multi-domain keys (P3)', async () => {
+    const { controller, deps, tabs, setSettingsSync } = createHarness({
+      settings: { enabled: true, allowlist: ['a.example'] },
+      tabs: [makeTab(1, 'https://a.example/page')],
+    });
+    const sendTab1Started = createDeferred<void>();
+    const sendTab1Gate = createDeferred<void>();
+    let pausedOnce = false;
+    const baseSendTabMessage = deps.sendTabMessage;
+    deps.sendTabMessage = vi.fn(async (tabId, message) => {
+      if (!pausedOnce && tabId === 1) {
+        pausedOnce = true;
+        sendTab1Started.resolve();
+        await sendTab1Gate.promise;
+      }
+      return baseSendTabMessage(tabId, message);
+    });
+
+    const toggleAllowB = controller.handleRuntimeMessage(
+      { type: 'TOGGLE_ALLOWLIST', domain: 'b.example', allowlisted: true, tabId: 1 },
+      POPUP_SENDER,
+    );
+    await sendTab1Started.promise;
+
+    // External malformed write with comma-joined single string while self-save is paused
+    setSettingsSync({ enabled: true, allowlist: ['a.example,b.example'] });
+    const onChangedMalformed = controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: ['a.example,b.example'] } } },
+      'sync',
+    );
+
+    // Newly opened tab on b.example reads malformed settings (not allowlisted)
+    const tab2 = makeTab(2, 'https://b.example/page', { active: false });
+    tabs.push(tab2);
+    const tab2State = (await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { id: EXT_ID, frameId: 0, url: tab2.url!, tab: tab2 },
+    )) as ContentStateResponse;
+    expect(tab2State.shouldHide).toBe(true);
+
+    // Restore valid 2-element allowlist and fire matching onChanged
+    setSettingsSync({ enabled: true, allowlist: ['a.example', 'b.example'] });
+    const onChangedRestored = controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: ['a.example', 'b.example'] } } },
+      'sync',
+    );
+
+    sendTab1Gate.resolve();
+    await Promise.all([toggleAllowB, onChangedMalformed, onChangedRestored]);
+
+    expect(deps.sendTabMessage).toHaveBeenCalledWith(2, {
+      type: 'APPLY_CONTENT_STATE',
+      shouldHide: false,
+      targetHostname: 'b.example',
     });
   });
 });
