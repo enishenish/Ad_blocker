@@ -11,7 +11,7 @@
 
 ## 1. システム概要と設計思想
 
-**Simple AdBlocker** は、TypeScript（`strict: true`）・Vite 8・Vitest・Playwright を用いて構築された、ランタイム外部依存ゼロの Chrome Manifest V3（MV3）拡張機能です。
+**Simple AdBlocker** は、TypeScript（`strict: true`）・Vite 8・Vitest・Playwright を用いて構築された Chrome Manifest V3（MV3）拡張機能です。UI 層（ポップアップ／遮断ログ詳細ページ）には React 19 と `design-kit` を採用しつつ、`background.js` と `content.js` は外部ランタイム依存ゼロを維持しています。
 
 ### 3 つのコア設計原則
 
@@ -47,14 +47,14 @@ flowchart LR
 | マニフェスト | [manifest.json](../public/manifest.json) | MV3 権限、`ad_rules` ルールセット、Service Worker / Content Script / Popup 定義 |
 | ビルド基盤 | [build.mjs](../scripts/build.mjs) | Vite 8 による 4 ターゲットビルド、DNR ルール JSON 生成・検証、不変条件チェック |
 | アイコン生成 | [generateIcons.mjs](../scripts/generateIcons.mjs) | Node 標準 `zlib` のみを用いた 16 / 48 / 128px RGBA PNG アイコン生成 |
-| 共有型・ドメイン | [types.ts](../src/shared/types.ts), [domain.ts](../src/shared/domain.ts), [ui.ts](../src/shared/ui.ts) | 設定/統計/遮断ログ/方向別メッセージ型、URL 解析・認証/クエリ除外、ドメイン正規化・妥当性検証・許可判定、Popup/Logs 共通 UI ヘルパー |
+| 共有型・ドメイン | [types.ts](../src/shared/types.ts), [domain.ts](../src/shared/domain.ts), [ui.ts](../src/shared/ui.ts), [theme.ts](../src/shared/theme.ts) | 設定/統計/遮断ログ/方向別メッセージ型、URL 解析・認証/クエリ除外、ドメイン正規化・妥当性検証・許可判定、Popup/Logs 共通 UI ヘルパー（`StatusTone` 含む）・テーマ切替/永続化 |
 | ストレージ | [storage.ts](../src/shared/storage.ts) | `sync` / `local` / `session` ストレージの型安全ラッパー |
 | フィルタルール | [networkDomains.ts](../src/rules/networkDomains.ts), [cosmeticSelectors.ts](../src/rules/cosmeticSelectors.ts) | 106 件のネットワークブロックルール生成・検証・メタデータ参照、汎用＆サイト別コスメティックセレクタ |
 | バックグラウンド | [index.ts](../src/background/index.ts), [controller.ts](../src/background/controller.ts), [dnrManager.ts](../src/background/dnrManager.ts) | Chrome イベント結線、認可/検証/キュー付き状態管理、遮断ログ記録、DNR 静的＆動的ルール同期 |
 | コンテンツ | [index.ts](../src/content/index.ts) | `document_start` CSS 注入、250ms デバウンス `MutationObserver` 計測、セレクタ別詳細報告、即時反映 |
-| ポップアップ UI | [index.html](../src/popup/index.html), [style.css](../src/popup/style.css), [main.ts](../src/popup/main.ts) | 320px 日本語 UI、ON/OFF・サイト許可・統計/遮断項目プレビュー・再読み込み案内・エラー表示 |
-| 遮断ログ詳細 UI | [index.html](../src/logs/index.html), [style.css](../src/logs/style.css), [main.ts](../src/logs/main.ts) | 別タブの拡張内部ページ。タブ切替、カテゴリ絞り込み、キーワード検索、通信ログ＆セレクタ内訳表示 |
-| 自動テスト・CI | `tests/*.test.ts`, [extension.spec.ts](../tests/e2e/extension.spec.ts), [ci.yml](../.github/workflows/ci.yml) | Vitest ユニット/DOM/回帰/成果物テスト、Playwright 実 Chromium E2E、GitHub Actions |
+| ポップアップ UI | [index.html](../src/popup/index.html), [style.css](../src/popup/style.css), [main.tsx](../src/popup/main.tsx), [PopupApp.tsx](../src/popup/PopupApp.tsx) | 320px 日本語 UI（React 19 + `design-kit`、ダーク／ライト切替）、ON/OFF・サイト許可・統計/遮断項目プレビュー・再読み込み案内・エラー表示 |
+| 遮断ログ詳細 UI | [index.html](../src/logs/index.html), [style.css](../src/logs/style.css), [main.tsx](../src/logs/main.tsx), [LogsApp.tsx](../src/logs/LogsApp.tsx) | 別タブの拡張内部ページ（React 19 + `design-kit`、ダーク／ライト切替）。タブ切替、カテゴリ絞り込み、キーワード検索、通信ログ＆セレクタ内訳表示 |
+| 自動テスト・CI | `tests/*.test.{ts,tsx}`, [extension.spec.ts](../tests/e2e/extension.spec.ts), [ci.yml](../.github/workflows/ci.yml) | Vitest ユニット/DOM/回帰/成果物テスト、Playwright 実 Chromium E2E、GitHub Actions |
 
 ---
 
@@ -206,19 +206,19 @@ sequenceDiagram
 4. **サブドメイン許可解除の一貫性**:
    - `example.com` を許可した状態で `news.example.com` を閲覧中に許可を OFF にした場合、`removeMatchingAllowlistEntries()` が一致する親ドメインエントリも含めて除去します。
 5. **XSS / 応答ハング対策**:
-   - Popup UI は `innerHTML` を使わず `textContent` と `createElement` のみで構成。
+   - Popup / Logs UI は React 19 のテキストエスケープのみで構成し、`dangerouslySetInnerHTML` / `innerHTML` / `outerHTML` / `insertAdjacentHTML` の使用を ESLint（`no-restricted-properties`）および `design-kit-check` で機械的に禁止しています。
    - `handleRuntimeMessage` 全体を `try / catch` で保護し、例外時も `{ error: ... }` を返してメッセージポートのハングを防ぎます。
 
 ---
 
 ## 7. ポップアップ UI・遮断ログ詳細ページ設計
 
-- **ポップアップ UI**: [index.html](../src/popup/index.html)・[style.css](../src/popup/style.css)・[main.ts](../src/popup/main.ts) で 320px 幅の日本語 UI を提供します。
-  - **保護状態の視覚化**: ヘッダーの `.is-disabled`（スレート）・`.is-allowlisted`（アンバー）・通常保護中（エメラルド）の 3 状態を切り替え、通信失敗時は `通信エラー` を表示してトグルを安全に無効化します。
-  - **遮断された項目プレビュー**: 上位のブロックドメイン（カテゴリバッジ付き）および非表示セレクタをコンパクト表示し、「詳細ログを開く」ボタンから別タブで `logs/index.html?tabId=<id>` を開きます。
+- **ポップアップ UI**: [index.html](../src/popup/index.html)・[style.css](../src/popup/style.css)・[main.tsx](../src/popup/main.tsx)・[PopupApp.tsx](../src/popup/PopupApp.tsx) で React 19 + `design-kit` 製の 320px 幅日本語 UI（ダーク標準・ライト切替対応）を提供します。
+  - **保護状態の視覚化**: `Status` トーン（停止中 `neutral`・許可中 `warning`・ルール未適用/エラー `danger`・保護中 `success`）とヘッダー状態で視覚化し、通信失敗時は `通信エラー` を表示してトグルを安全に無効化します。
+  - **遮断された項目プレビュー**: 上位のブロックドメイン（カテゴリ `Status` 付き）および非表示セレクタをコンパクト表示し、「詳細ログを開く」ボタンから別タブで `logs/index.html?tabId=<id>` を開きます。
   - **再読み込みバナー**: 全体 ON/OFF やサイト許可変更（親ドメイン削除を含む）時のみ `#reload-banner` を表示し、クリックで対象タブをリロードしてポップアップを閉じます。
   - **`?tabId=` クエリパラメータ対応**: `getRequestedTabId(window.location.search)` により、通常のツールバー起動時はアクティブタブを参照しつつ、E2E テスト時は任意の対象タブを明示的に指定してリアルな UI 操作を検証できます。
-- **遮断ログ詳細ページ**: [index.html](../src/logs/index.html)・[style.css](../src/logs/style.css)・[main.ts](../src/logs/main.ts) で拡張内部ページ（`web_accessible_resources` 非公開）を提供します。
+- **遮断ログ詳細ページ**: [index.html](../src/logs/index.html)・[style.css](../src/logs/style.css)・[main.tsx](../src/logs/main.tsx)・[LogsApp.tsx](../src/logs/LogsApp.tsx) で React 19 + `design-kit` 製の拡張内部ページ（`web_accessible_resources` 非公開、ダーク標準・ライト切替対応）を提供します。
   - 対象タブ切り替え・手動更新、カテゴリ絞り込み（海外広告 / 日本広告 / トラッカー / URLフィルタ / 広告枠非表示）、キーワード検索に対応し、プライバシー保護のため URL のクエリ文字列・ハッシュを除外して表示します。
   - `onRuleMatchedDebug` が利用できない環境でも `getMatchedRules()` のルール ID からメタデータを復元し、フォールバック注意バナーを表示します。
 
@@ -230,9 +230,9 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | 第 1 層（ユニット） | `npm test` | [domain.test.ts](../tests/domain.test.ts), [storage.test.ts](../tests/storage.test.ts), [dnrManager.test.ts](../tests/dnrManager.test.ts), [background.test.ts](../tests/background.test.ts) | ドメイン正規化/検証、URL 認証情報/クエリ除外、旧 `TabStats` 互換正規化、DNR 同期、送信元認可（偽装オリジン・サブフレーム含む）、入力検証、並列カウント直列化、遮断ログ上限・フォールバック |
 | 第 1 層（誤検知・ルール） | `npm test` | [rules.test.ts](../tests/rules.test.ts) | DNR ルール整合性、ルールメタデータ参照、主要正常サイト（`yimg.jp`, `google.com`, `yahoo.co.jp`, `github.com` 等）の非誤爆回帰 |
-| 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.ts](../tests/popup.test.ts), [logs.test.ts](../tests/logs.test.ts) | `happy-dom` 上での CSS 注入/解除、セレクタ別計測、Popup UI / ログページ表示・フィルタ・タブ切替・XSS 耐性・フォールバック/エラー状態 |
-| 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイルおよび `dist/logs/index.html` 実在、`web_accessible_resources` 非公開、PNG マジックバイト、`content.js` の `import` ゼロ、`ad_rules.json` 検証 |
-| 第 2 層（ローカル一括） | `npm run check` | `lint` + `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（ESLint セキュリティルール + 9 テストファイル・46 テスト） |
+| 第 1 層（DOM） | `npm test` | [content.test.ts](../tests/content.test.ts), [popup.test.tsx](../tests/popup.test.tsx), [logs.test.tsx](../tests/logs.test.tsx) | `happy-dom` 上での CSS 注入/解除、セレクタ別計測、React 19 Popup UI / ログページ表示・テーマ切替・フィルタ・タブ切替・XSS 耐性・フォールバック/エラー状態 |
+| 第 1 層（成果物） | `npm test` | [buildOutput.test.ts](../tests/buildOutput.test.ts) | `dist/manifest.json` 参照ファイルおよび `dist/logs/index.html` 実在、`web_accessible_resources` 非公開、PNG マジックバイト、`content.js` / `background.js` の `import` ゼロおよび React / `design-kit` 非混入、`ad_rules.json` 検証 |
+| 第 2 層（ローカル一括） | `npm run check` | `lint` + `check:design-kit` + `typecheck` + `build` + `test` | ローカル変更時のワンコマンド総合検証（ESLint セキュリティルール + `design-kit-check src` + 9 テストファイル・46 テスト） |
 | 第 3 層（CI） | GitHub Actions | [ci.yml](../.github/workflows/ci.yml) | `main` への push / PR ごとに `npm run check` と E2E を自動実行 |
 | 第 4 層（実ブラウザ E2E） | `npm run test:e2e` | [extension.spec.ts](../tests/e2e/extension.spec.ts) | 実 Chromium に `dist/` を読み込み、ローカル HTTP サーバ上で `ERR_BLOCKED_BY_CLIENT`、広告枠非表示、Popup 操作連動、遮断ログ詳細表示/クエリ除外/フィルタを自動検証 |
 

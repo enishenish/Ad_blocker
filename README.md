@@ -1,7 +1,7 @@
 # Simple AdBlocker
 
 Chrome Manifest V3 準拠の軽量・実用的な広告ブロッカー拡張機能です。  
-TypeScript + Vite + Vitest を用いて構築し、ランタイム依存ライブラリを持たないシンプルな構成です。
+TypeScript + Vite + Vitest を用いて構築し、UI 層（ポップアップ / 遮断ログ詳細ページ）に React 19 と `design-kit`（ダーク／ライト切替対応）、Service Worker / Content Script は外部依存ゼロの純粋な TypeScript で構成しています。
 
 ## 主な機能
 
@@ -18,9 +18,10 @@ TypeScript + Vite + Vitest を用いて構築し、ランタイム依存ライ�
 ## 技術スタック
 
 - **プラットフォーム**: Chrome Extension Manifest V3
-- **言語 / ビルド / Lint**: TypeScript (`strict: true`), Vite, ESLint (`eslint.config.mjs`)
+- **UI**: React 19, `design-kit`（ダークテーマ標準・ライトテーマ切替対応）
+- **言語 / ビルド / Lint**: TypeScript (`strict: true`), Vite, ESLint (`eslint.config.mjs`), `design-kit-check`
 - **テスト**: Vitest, happy-dom, Playwright（実 Chromium E2E）
-- **ランタイム依存**: なし（`devDependencies` のみ）
+- **ランタイム依存**: UI 層のみ（`react`, `react-dom`, `design-kit`）。`background.js` / `content.js` は外部依存ゼロ
 
 ## ディレクトリ構成
 
@@ -51,10 +52,10 @@ adblocker/
 ## ビルドと Chrome への読み込み手順
 
 ```bash
-# 1. 依存パッケージのインストール（devDependencies のみ）
+# 1. 依存パッケージのインストール
 npm install
 
-# 2. Lint・型チェック・ビルド・ユニット/DOM/成果物テストを一括実行
+# 2. Lint・design-kit チェック・型チェック・ビルド・ユニット/DOM/成果物テストを一括実行
 npm run check
 
 # 3. 実 Chromium での E2E テスト（初回のみ npx playwright install chromium が必要）

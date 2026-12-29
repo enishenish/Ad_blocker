@@ -6,8 +6,8 @@
 
 - **名称**: Simple AdBlocker
 - **目的**: Chrome Manifest V3 準拠の軽量・実用的な広告ブロッカー拡張機能
-- **技術スタック**: TypeScript（`strict: true`）+ ESLint + Vite + Vitest + happy-dom + Playwright
-- **ランタイム依存**: ゼロ（`devDependencies` のみ使用）
+- **技術スタック**: TypeScript（`strict: true`）+ React 19 + `design-kit`（UI のみ）+ ESLint + Vite + Vitest + happy-dom + Playwright
+- **ランタイム依存**: UI 層のみ `react` / `react-dom` / `design-kit`（`background.js`・`content.js` は外部ランタイム依存ゼロを維持）
 - **対象 UI / ドキュメント言語**: 日本語
 
 ## ディレクトリ構成
@@ -38,8 +38,8 @@ adblocker/
 │   ├── rules/                    # DNRネットワークルール定義・メタデータ・コスメティックセレクタ
 │   ├── background/               # Service Worker アダプタ・controller.ts・DNR同期・統計/バッジ管理
 │   ├── content/                  # document_start CSS注入・MutationObserver計測・セレクタ別詳細報告
-│   ├── popup/                    # 320px幅のポップアップUI
-│   └── logs/                     # 遮断ログ詳細ページ（別タブ拡張内部ページ）
+│   ├── popup/                    # 320px幅のポップアップUI（React 19 + design-kit）
+│   └── logs/                     # 遮断ログ詳細ページ（別タブ拡張内部ページ、React 19 + design-kit）
 └── tests/                        # Vitest テスト + Playwright E2E (tests/e2e/)
 ```
 
@@ -76,11 +76,19 @@ adblocker/
 - **純粋関数の分離**: ドメイン正規化、ホワイトリスト判定、DNR ルール生成、許可ルール構築、コスメティックセレクタ解決は Chrome API に依存しない純粋関数として切り出し、Node 環境の Vitest で単体テストできるようにする。
 - **既存コメント・設計意図の保持**: 無関係なコメントやドキュメントを削除・改変しない。
 
+## UI Design System (`design-kit`)
+
+- UI（`src/popup/`・`src/logs/`）は `design-kit`（`Button`, `Panel`, `Field`, `ControlFrame`, `Status`, `Bracket`, `Checkbox`, `Radio`, `Switch`, `Slider`, `Progress`）と `design-kit/styles.css` を使用する。
+- UI 実装・CSS 編集の前に `nobu-design-kit` スキルを確認すること。
+- 生の HEX 色、`border-radius`、独自ボタン、ネイティブの checkbox/radio/range/progress を書かないこと。
+- UI 変更後は必ず `npm run check:design-kit`（または `npx --no-install design-kit-check src`）を実行し、違反 0 件を確認すること。
+- `background.js` および `content.js` には React や `design-kit` を混入させないこと。
+
 ## 標準コマンドと完了条件
 
 実装・変更を行った際は、以下がすべて成功することを完了条件とする。
 
-1. `npm run check` — `lint`（ESLint セキュリティルール含む）・`typecheck`・`build`・`test`（ユニット / DOM / 誤検知回帰 / ビルド成果物検証）が一括で成功すること
+1. `npm run check` — `lint`（ESLint セキュリティルール含む）・`check:design-kit`（`design-kit-check src`）・`typecheck`・`build`・`test`（ユニット / DOM / 誤検知回帰 / ビルド成果物検証）が一括で成功すること
 2. `npm run test:e2e` — Playwright による実 Chromium 拡張 E2E テストがパスすること（`dist/content.js` に `import ` 文が含まれないこと、かつ `dist/rules/ad_rules.json` が有効な JSON ルール配列であることも自動検証済み）
 
 ## ドキュメント索引

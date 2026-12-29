@@ -7,7 +7,7 @@ export default tseslint.config(
     ignores: ['dist/**', 'node_modules/**', 'test-results/**', 'playwright-report/**'],
   },
   {
-    files: ['src/**/*.ts', 'tests/**/*.ts', '*.config.ts'],
+    files: ['src/**/*.{ts,tsx}', 'tests/**/*.{ts,tsx}', '*.config.ts'],
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     languageOptions: {
       ecmaVersion: 2022,
@@ -28,7 +28,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.{ts,tsx}'],
     rules: {
       'no-restricted-properties': [
         'error',

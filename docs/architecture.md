@@ -42,10 +42,10 @@ flowchart LR
 
 Chrome MV3 の実行制約に対応するため、サードパーティの拡張機能ビルドプラグインには依存せず、`scripts/build.mjs` で Vite のプログラマティック `build()` API を 4 ターゲットに分けて呼び出します。
 
-1. **Popup UI**: `src/popup/index.html` → `dist/popup/`（通常の Vite Web アプリビルド、`base: './'`）
-2. **遮断ログ詳細ページ**: `src/logs/index.html` → `dist/logs/`（通常の Vite Web アプリビルド、`base: './'`、拡張内部ページのみ）
-3. **Background Service Worker**: `src/background/index.ts` → `dist/background.js`（単一 ESM バンドル、`codeSplitting: false`）
-4. **Content Script**: `src/content/index.ts` → `dist/content.js`（単一 IIFE バンドル、**`import` 文を含まないこと**）
+1. **Popup UI**: `src/popup/index.html` → `dist/popup/`（`@vitejs/plugin-react` を用いた Vite Web アプリビルド、`base: './'`、React 19 + `design-kit`）
+2. **遮断ログ詳細ページ**: `src/logs/index.html` → `dist/logs/`（`@vitejs/plugin-react` を用いた Vite Web アプリビルド、`base: './'`、拡張内部ページのみ、React 19 + `design-kit`）
+3. **Background Service Worker**: `src/background/index.ts` → `dist/background.js`（単一 ESM バンドル、`codeSplitting: false`、React / `design-kit` 非混入）
+4. **Content Script**: `src/content/index.ts` → `dist/content.js`（単一 IIFE バンドル、**`import` 文を含まないこと**、React / `design-kit` 非混入）
 5. **静的アセット・生成物**:
    - `public/manifest.json`（`package.json` の `version` を自動同期）→ `dist/manifest.json`
    - `src/rules/networkDomains.ts` のルール定義をコンパイル・重複排除・スキーマ検証し、`dist/rules/ad_rules.json` を出力

@@ -115,12 +115,17 @@ test.describe('Simple AdBlocker Chrome MV3 E2E', () => {
     expect(tabId).not.toBeNull();
 
     const popup = await context.newPage();
+    await popup.setViewportSize({ width: 320, height: 640 });
     await popup.goto(`chrome-extension://${extensionId}/popup/index.html?tabId=${tabId}`, {
       waitUntil: 'domcontentloaded',
     });
 
-    await expect(popup.locator('#status-badge')).toHaveText('保護中');
+    await expect(popup.locator('#status-badge')).toContainText('保護中');
     await expect(popup.locator('#current-domain')).toHaveText('127.0.0.1');
+    const popupHasNoHorizontalOverflow = await popup.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    expect(popupHasNoHorizontalOverflow).toBe(true);
     await expect
       .poll(async () => Number((await popup.locator('#page-blocked-total').textContent()) ?? '0'))
       .toBeGreaterThanOrEqual(3);
@@ -128,13 +133,25 @@ test.describe('Simple AdBlocker Chrome MV3 E2E', () => {
     await expect(popup.locator('#blocked-preview-list')).toContainText('ins.adsbygoogle');
     await expect(popup.locator('#open-logs-btn')).toBeVisible();
 
-    // Open dedicated blocked-logs page and verify network + cosmetic entries & filtering
+    // Theme toggle switches from dark (default) to light and persists to logs page
+    expect(
+      await popup.evaluate(() => document.documentElement.dataset.theme ?? 'dark'),
+    ).toBe('dark');
+    await popup.locator('#theme-toggle-btn').click();
+    await expect
+      .poll(() => popup.evaluate(() => document.documentElement.dataset.theme ?? 'dark'))
+      .toBe('light');
+
+    // Open dedicated blocked-logs page and verify theme persistence, network + cosmetic entries & filtering
     const logsPage = await context.newPage();
     await logsPage.goto(`chrome-extension://${extensionId}/logs/index.html?tabId=${tabId}`, {
       waitUntil: 'domcontentloaded',
     });
 
     await expect(logsPage.locator('#log-domain')).toHaveText('127.0.0.1');
+    expect(
+      await logsPage.evaluate(() => document.documentElement.dataset.theme ?? 'dark'),
+    ).toBe('light');
     await expect
       .poll(async () => (await logsPage.locator('#network-log-list').textContent()) ?? '')
       .toContain('doubleclick.net');
@@ -155,24 +172,24 @@ test.describe('Simple AdBlocker Chrome MV3 E2E', () => {
     await logsPage.close();
 
     // 1. Allowlist current site -> ad slots become visible immediately & reload banner appears
-    await popup.locator('#allowlist-toggle + .slider').click();
-    await expect(popup.locator('#status-badge')).toHaveText('このサイトを許可中');
+    await popup.locator('#allowlist-toggle').click();
+    await expect(popup.locator('#status-badge')).toContainText('このサイトを許可中');
     await expect(popup.locator('#reload-banner')).toBeVisible();
     await expect(popup.locator('#allowlist-items')).toContainText('127.0.0.1');
     await expect(page.locator('#test-adsense')).toBeVisible();
 
     // 2. Remove from allowlist -> ad slots become hidden again
     await popup.locator('.remove-btn').first().click();
-    await expect(popup.locator('#status-badge')).toHaveText('保護中');
+    await expect(popup.locator('#status-badge')).toContainText('保護中');
     await expect(page.locator('#test-adsense')).toBeHidden();
 
     // 3. Global OFF -> ad slots become visible, Global ON -> hidden again
-    await popup.locator('#global-toggle + .slider').click();
-    await expect(popup.locator('#status-badge')).toHaveText('停止中');
+    await popup.locator('#global-toggle').click();
+    await expect(popup.locator('#status-badge')).toContainText('停止中');
     await expect(page.locator('#test-adsense')).toBeVisible();
 
-    await popup.locator('#global-toggle + .slider').click();
-    await expect(popup.locator('#status-badge')).toHaveText('保護中');
+    await popup.locator('#global-toggle').click();
+    await expect(popup.locator('#status-badge')).toContainText('保護中');
     await expect(page.locator('#test-adsense')).toBeHidden();
 
     await popup.close();

@@ -1,3 +1,4 @@
+import type { StatusTone } from 'design-kit';
 import type { DnrRuleCategory } from '../rules/networkDomains.js';
 import type { MessageErrorResponse } from './types.js';
 
@@ -8,24 +9,12 @@ export const CATEGORY_LABELS: Readonly<Record<DnrRuleCategory, string>> = {
   url_filter: 'URLフィルタ',
 };
 
-export const CATEGORY_CLASS: Readonly<Record<DnrRuleCategory, string>> = {
-  global_ad: '',
-  japan_ad: 'is-japan',
-  tracker: 'is-tracker',
-  url_filter: 'is-url',
+export const CATEGORY_STATUS_TONE: Readonly<Record<DnrRuleCategory, StatusTone>> = {
+  global_ad: 'success',
+  japan_ad: 'warning',
+  tracker: 'info',
+  url_filter: 'neutral',
 };
-
-export function getRequiredElement<T extends HTMLElement>(
-  doc: Document,
-  id: string,
-  context: string,
-): T {
-  const el = doc.getElementById(id);
-  if (!el) {
-    throw new Error(`Missing ${context} element: #${id}`);
-  }
-  return el as T;
-}
 
 export function getRequestedTabId(search: string): number | undefined {
   const raw = new URLSearchParams(search).get('tabId');
@@ -60,4 +49,21 @@ export function getProtectionStatusLabel(
     return 'このサイトを許可中';
   }
   return '保護中';
+}
+
+export function getProtectionStatusTone(
+  enabled: boolean,
+  allowlisted: boolean,
+  dnrSyncFailed = false,
+): StatusTone {
+  if (dnrSyncFailed) {
+    return 'danger';
+  }
+  if (!enabled) {
+    return 'neutral';
+  }
+  if (allowlisted) {
+    return 'warning';
+  }
+  return 'success';
 }

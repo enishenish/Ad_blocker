@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
+import react from '@vitejs/plugin-react';
 import { generateIcons } from './generateIcons.mjs';
 import { buildDnrRules, validateDnrRules } from '../src/rules/networkDomains.ts';
 
@@ -58,6 +59,7 @@ async function buildHtmlPage({ srcSubDir, outSubDir }) {
   await build({
     configFile: false,
     publicDir: false,
+    plugins: [react()],
     root: path.resolve(rootDir, srcSubDir),
     base: './',
     build: {

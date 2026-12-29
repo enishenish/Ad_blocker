@@ -57,6 +57,12 @@ describe('dist build artifacts', () => {
       expect(/^\s*import\s/m.test(code), `Static import found in ${bundleName}`).toBe(false);
       expect(/\bimport\s+[\w*{]/.test(code), `Import clause found in ${bundleName}`).toBe(false);
       expect(/\bimport\s*\(/.test(code), `Dynamic import found in ${bundleName}`).toBe(false);
+      expect(code.includes('react-dom'), `react-dom leaked into ${bundleName}`).toBe(false);
+      expect(code.includes('react.transitional.element'), `React leaked into ${bundleName}`).toBe(false);
+      expect(code.includes('react.element'), `React leaked into ${bundleName}`).toBe(false);
+      expect(code.includes('design-kit'), `design-kit leaked into ${bundleName}`).toBe(false);
+      expect(code.includes('--cut-panel'), `design-kit CSS leaked into ${bundleName}`).toBe(false);
+      expect(code.includes('jsxDEV'), `React JSX runtime leaked into ${bundleName}`).toBe(false);
     }
 
     const rules = JSON.parse(
