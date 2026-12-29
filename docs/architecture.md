@@ -11,6 +11,7 @@
 ```mermaid
 flowchart LR
     Popup["Popup UI (src/popup)"] <-->|"chrome.runtime.sendMessage / storage"| BG["Background Service Worker (src/background)"]
+    Logs["Logs Page (src/logs)"] <-->|"GET_TAB_BLOCK_LOGS"| BG
     BG -->|"updateEnabledRulesets / updateDynamicRules"| DNR["Chrome Declarative Net Request Engine"]
     DNR -->|"static rules (dist/rules/ad_rules.json)"| Net["Network Requests"]
     DNR -->|"onRuleMatchedDebug / getMatchedRules"| BG
@@ -105,7 +106,7 @@ Popup / Content Script / Background 間の通信には型安全なメッセー�
 | `RESET_TOTAL_COUNT` | Popup → Background | 累計ブロック数を 0 にリセット |
 | `GET_CONTENT_STATE` | Content → Background | 当該タブで広告枠を非表示にすべきか（`{ shouldHide }`）のみ取得（許可リスト全体は非配布） |
 | `REPORT_COSMETIC_COUNT` | Content → Background | ページ上で非表示にした広告枠総数およびセレクタ別内訳（`details`）を報告し、タブ統計とバッジを更新 |
-| `APPLY_CONTENT_STATE` | Background → Content | 設定変更時にアクティブ／対象タブへ `{ shouldHide }` を通知し、コスメティック CSS を即時適用・解除 |
+| `APPLY_CONTENT_STATE` | Background → Content | 設定変更時にアクティブ／対象タブへ `{ shouldHide, targetHostname? }` を通知し、ホスト一致時のみコスメティック CSS を即時適用・解除（別ドメイン遷移後の古い通知を除外） |
 
 ---
 
@@ -126,8 +127,8 @@ Popup / Content Script / Background 間の通信には型安全なメッセー�
 
 ## コスメティックフィルタのライフサイクル
 
-1. `document_start` で `src/content/index.ts` が起動し、現在のホスト名と設定（`enabled`, `allowlist`）を取得します。
-2. 有効かつ許可サイトでない場合、`getCosmeticSelectorsForHost(hostname)` で得たセレクタ群に対し `display: none !important; visibility: hidden !important;` を指定した `<style id="simple-adblocker-cosmetic">` を注入します。
+1. `document_start` で `src/content/index.ts` が起動し、Background へ `GET_CONTENT_STATE` を送信して `{ shouldHide }` のみを受け取ります（ホワイトリスト全体は Content Script へ配布しません）。
+2. 有効かつ許可サイトでない場合、`getCosmeticSelectorsForHost(hostname)` で得たセレクタ群に対し `display: none !important; visibility: hidden !important;` を指定した `<style data-simple-adblocker="cosmetic">` を注入します（ページ側に同 ID の要素がない場合のみ `id="simple-adblocker-cosmetic"` を付与し、要素削除時の再注入は上限 `MAX_STYLE_REINJECTIONS = 5` 回に制限）。
 3. DOM 構築後、スロットル付きの `MutationObserver` で一致する広告枠要素数を計測し、件数が変化したタイミングで `REPORT_COSMETIC_COUNT` を Background へ送信します。
 4. Popup 等から設定が変更されると、`APPLY_CONTENT_STATE` を受信して即座に `<style>` 要素の追加／削除を行います（すでに発生済みの通信はページ再読み込みで反映されるため、Popup に再読み込みボタンを表示します）。
 

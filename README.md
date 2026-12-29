@@ -19,7 +19,7 @@ TypeScript + Vite + Vitest を用いて構築し、UI 層（ポップアップ /
 
 - **プラットフォーム**: Chrome Extension Manifest V3
 - **UI**: React 19, `design-kit`（ダークテーマ標準・ライトテーマ切替対応）
-- **言語 / ビルド / Lint**: TypeScript (`strict: true`), Vite, ESLint (`eslint.config.mjs`), `design-kit-check`
+- **言語 / ビルド / Lint**: TypeScript (`strict: true`), Vite, ESLint (`eslint.config.mjs`), `design-kit-check`, `knip`
 - **テスト**: Vitest, happy-dom, Playwright（実 Chromium E2E）
 - **ランタイム依存**: UI 層のみ（`react`, `react-dom`, `design-kit`）。`background.js` / `content.js` は外部依存ゼロ
 
@@ -36,6 +36,7 @@ adblocker/
 │   ├── implementation-plan.md    # マイルストーン別の実装計画と検証手順
 │   └── technical-overview.md     # 技術全体像の詳細解説
 ├── eslint.config.mjs             # ESLint Flat Config（セキュリティルール含む）
+├── knip.json                     # 未使用コード検出（knip）設定
 ├── playwright.config.ts          # Playwright E2E テスト設定
 ├── public/manifest.json          # Chrome Manifest V3 マニフェスト
 ├── scripts/                      # ビルドスクリプト・PNGアイコン生成スクリプト
@@ -45,7 +46,8 @@ adblocker/
 │   ├── background/               # Service Worker アダプタ・コントローラ・DNR 同期・バッジ/統計管理
 │   ├── content/                  # CSS 注入・MutationObserver 計測・セレクタ別詳細報告
 │   ├── popup/                    # ポップアップ UI（320px 幅）
-│   └── logs/                     # 遮断ログ詳細ページ（別タブ拡張ページ）
+│   ├── logs/                     # 遮断ログ詳細ページ（別タブ拡張ページ）
+│   └── ui/                       # UI 共通層（UI 専用: 盾アイコン・テーマフック・メッセージ送信・共通 CSS）
 └── tests/                        # Vitest ユニット / DOM / 回帰 / 成果物テスト & Playwright E2E (tests/e2e/)
 ```
 
@@ -55,7 +57,7 @@ adblocker/
 # 1. 依存パッケージのインストール
 npm install
 
-# 2. Lint・design-kit チェック・型チェック・ビルド・ユニット/DOM/成果物テストを一括実行
+# 2. Lint・design-kit チェック・型チェック・未使用コード検査・ビルド・ユニット/DOM/成果物テストを一括実行
 npm run check
 
 # 3. 実 Chromium での E2E テスト（初回のみ npx playwright install chromium が必要）

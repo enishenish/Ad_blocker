@@ -53,9 +53,9 @@ flowchart LR
 | フィルタルール | [networkDomains.ts](../src/rules/networkDomains.ts), [cosmeticSelectors.ts](../src/rules/cosmeticSelectors.ts) | 106 件のネットワークブロックルール生成・検証・メタデータ参照、汎用＆サイト別コスメティックセレクタ |
 | バックグラウンド | [index.ts](../src/background/index.ts), [controller.ts](../src/background/controller.ts), [dnrManager.ts](../src/background/dnrManager.ts) | Chrome イベント結線、認可/検証/キュー付き状態管理、遮断ログ記録、DNR 静的＆動的ルール同期 |
 | コンテンツ | [index.ts](../src/content/index.ts) | `document_start` CSS 注入、250ms デバウンス `MutationObserver` 計測、セレクタ別詳細報告、即時反映 |
-| ポップアップ UI | [index.html](../src/popup/index.html), [style.css](../src/popup/style.css), [main.tsx](../src/popup/main.tsx), [PopupApp.tsx](../src/popup/PopupApp.tsx) | 320px 日本語 UI（React 19 + `design-kit`、ダーク／ライト切替）、ON/OFF・サイト許可・統計/遮断項目プレビュー・再読み込み案内・エラー表示 |
-| 遮断ログ詳細 UI | [index.html](../src/logs/index.html), [style.css](../src/logs/style.css), [main.tsx](../src/logs/main.tsx), [LogsApp.tsx](../src/logs/LogsApp.tsx) | 別タブの拡張内部ページ（React 19 + `design-kit`、ダーク／ライト切替）。タブ切替、カテゴリ絞り込み、キーワード検索、通信ログ＆セレクタ内訳表示 |
-| 自動テスト・CI | `tests/*.test.{ts,tsx}`, [extension.spec.ts](../tests/e2e/extension.spec.ts), [ci.yml](../.github/workflows/ci.yml) | Vitest ユニット/DOM/回帰/成果物テスト、Playwright 実 Chromium E2E、GitHub Actions |
+| ポップアップ UI | [index.html](../src/popup/index.html), [style.css](../src/popup/style.css), [main.tsx](../src/popup/main.tsx), [PopupApp.tsx](../src/popup/PopupApp.tsx), [usePopupState.ts](../src/popup/usePopupState.ts) | 320px 日本語 UI（React 19 + `design-kit`、ダーク／ライト切替）、ON/OFF・サイト許可・統計/遮断項目プレビュー・再読み込み案内・エラー表示 |
+| 遮断ログ詳細 UI | [index.html](../src/logs/index.html), [style.css](../src/logs/style.css), [main.tsx](../src/logs/main.tsx), [LogsApp.tsx](../src/logs/LogsApp.tsx), [useTabLogs.ts](../src/logs/useTabLogs.ts) | 別タブの拡張内部ページ（React 19 + `design-kit`、ダーク／ライト切替）。タブ切替、カテゴリ絞り込み、キーワード検索、通信ログ＆セレクタ内訳表示 |
+| 自動テスト・CI | `tests/*.test.{ts,tsx}`, `tests/helpers/`（[deferred.ts](../tests/helpers/deferred.ts), [renderUi.tsx](../tests/helpers/renderUi.tsx)）, [extension.spec.ts](../tests/e2e/extension.spec.ts), [ci.yml](../.github/workflows/ci.yml) | Vitest ユニット/DOM/回帰/成果物テスト、Playwright 実 Chromium E2E、GitHub Actions |
 
 ---
 
@@ -73,7 +73,7 @@ flowchart TD
     CS --> Manifest["4. public/manifest.json -> dist/manifest.json コピー"]
     Manifest --> Rules["5. networkDomains.ts 直接実行 -> buildDnrRules() & validateDnrRules() -> dist/rules/ad_rules.json"]
     Rules --> Icons["6. generateIcons.mjs -> dist/icons/icon{16,48,128}.png"]
-    Icons --> Verify["7. 不変条件チェック (content.js に import 文なし, ad_rules.json 非空配列, logs/index.html 実在)"]
+    Icons --> Verify["7. 不変条件チェック (content.js / background.js に静的・動的 import 文なし, ad_rules.json 非空配列, logs/index.html 実在)"]
 ```
 
 ### ターゲット別の技術的工夫
@@ -125,7 +125,7 @@ flowchart TD
 
 [content/index.ts](../src/content/index.ts) の `createCosmeticController` は以下のライフサイクルで動作します。
 
-1. **`document_start` での早期 CSS 注入**: ページ描画前に `getSettings()` を読み込み、有効かつホワイトリスト外であれば `<style id="simple-adblocker-cosmetic">`（`display: none !important; visibility: hidden !important;`）を `document.head ?? document.documentElement` に注入し、広告枠のちらつき（FOUC）を防ぎます。
+1. **`document_start` での早期 CSS 注入**: ページ描画前に Background へ `GET_CONTENT_STATE` を送信して `{ shouldHide }` のみを受け取り（許可リスト全体は非配布）、有効であれば `<style data-simple-adblocker="cosmetic">`（`display: none !important; visibility: hidden !important;`）を `document.head ?? document.documentElement` に注入して広告枠のちらつき（FOUC）を防ぎます。既存要素と ID 衝突しない場合のみ `id="simple-adblocker-cosmetic"` を付与し、要素削除時の再注入は上限 5 回（`MAX_STYLE_REINJECTIONS = 5`）に制限しています。
 2. **要素数計測とスロットル付き監視**: `DOMContentLoaded` 後（または即時）に `collectCosmeticMatches()` で一致要素数とセレクタ別内訳を計測し、以降は `MutationObserver`（`childList: true, subtree: true`）を **250ms デバウンス**で動かして動的挿入された広告枠も再計測します。件数または内訳に変化があった場合のみ `REPORT_COSMETIC_COUNT` を送信します。
 3. **ライブ状態反映**: Popup 等からの操作で `APPLY_CONTENT_STATE` を受信すると、リロードを待たずに `<style>` の注入・削除と `MutationObserver` の開始・停止を即時切り替えます。
 
@@ -148,12 +148,14 @@ flowchart TD
 
 ### バッジ表示と環境フォールバック
 `updateBadgeForTab()` は優先順位順にバッジを決定します。
-1. 全体 OFF → `"OFF"`（`#64748b`）
-2. 非 HTTP/HTTPS ページ → `""`（空表示）
-3. ホワイトリスト一致 → `"許可"`（`#f59e0b`）
-4. それ以外 → `networkBlocked + cosmeticHidden`（`0` は空、`1000` 以上は `"999+"`、背景 `#059669`）
+1. シークレットタブ → `""`（空表示）
+2. DNR 同期失敗（`dnrSyncFailed`） → `"!"`（`#dc2626`）
+3. 全体 OFF → `"OFF"`（`#64748b`）
+4. 非 HTTP/HTTPS ページ → `""`（空表示）
+5. ホワイトリスト一致 → `"許可"`（`#f59e0b`）
+6. それ以外 → `networkBlocked + cosmeticHidden`（`0` は空、`1000` 以上は `"999+"`、背景 `#059669`）
 
-また、`declarativeNetRequestFeedback`（`onRuleMatchedDebug` / `getMatchedRules`）が利用可能な Unpacked 開発環境では自前計測を行い、利用できない公開環境等では `setExtensionActionOptions({ displayActionCountAsBadgeText: settings.enabled })` へフォールバックする構成になっています。`GET_POPUP_STATE` 時には未フラッシュの累計増分を `flushPendingTotalCount()` で確定させ、必要に応じて `getMatchedRules({ tabId, minTimeStamp: stats.navigationTime })` で通信ブロック数を補完します。
+また、`declarativeNetRequestFeedback`（`onRuleMatchedDebug` / `getMatchedRules`）が利用可能な Unpacked 開発環境では自前計測を行い、利用できない公開環境等では `setExtensionActionOptions({ displayActionCountAsBadgeText: settings.enabled })` へフォールバックする構成になっています。`GET_POPUP_STATE` 時には未フラッシュの累計増分を `flushPendingTotalCount()` で確定させ、必要に応じて `getMatchedRules()` で通信ブロック数を補完します（初回未観測の `generation === 0` または `navigationTime <= 0` では `minTimeStamp` を省略して `{ tabId }` で早期ブロックを回収し、遷移・ホスト変更後の `generation > 0 && navigationTime > 0` では `minTimeStamp: stats.navigationTime` を指定して旧ページのマッチを除外します）。
 
 ### 代表的な処理シーケンス
 
@@ -192,7 +194,7 @@ sequenceDiagram
 [types.ts](../src/shared/types.ts) で送信方向ごとに型を分離しています。
 - **Popup / Logs → Background（`PopupToBackgroundMessage`）**: `GET_POPUP_STATE`, `GET_TAB_BLOCK_LOGS`, `SET_GLOBAL_ENABLED`, `TOGGLE_ALLOWLIST`, `REMOVE_ALLOWLIST_DOMAIN`, `RESET_TOTAL_COUNT`
 - **Content → Background（`ContentToBackgroundMessage`）**: `GET_CONTENT_STATE`, `REPORT_COSMETIC_COUNT`（`count`, 任意 `details`）
-- **Background → Content（`BackgroundToContentMessage`）**: `APPLY_CONTENT_STATE`（`shouldHide` のみ）
+- **Background → Content（`BackgroundToContentMessage`）**: `APPLY_CONTENT_STATE`（`shouldHide`, 任意 `targetHostname` — 別ドメイン遷移後の古い通知を Content Script 側で除外）
 
 ### セキュリティ境界と入力検証
 
@@ -214,12 +216,12 @@ sequenceDiagram
 
 ## 7. ポップアップ UI・遮断ログ詳細ページ設計
 
-- **ポップアップ UI**: [index.html](../src/popup/index.html)・[style.css](../src/popup/style.css)・[main.tsx](../src/popup/main.tsx)・[PopupApp.tsx](../src/popup/PopupApp.tsx) で React 19 + `design-kit` 製の 320px 幅日本語 UI（ダーク標準・ライト切替対応）を提供します。
+- **ポップアップ UI**: [index.html](../src/popup/index.html)・[style.css](../src/popup/style.css)・[main.tsx](../src/popup/main.tsx)・[PopupApp.tsx](../src/popup/PopupApp.tsx)・[usePopupState.ts](../src/popup/usePopupState.ts) で React 19 + `design-kit` 製の 320px 幅日本語 UI（ダーク標準・ライト切替対応）を提供します。
   - **保護状態の視覚化**: `Status` トーン（停止中 `neutral`・許可中 `warning`・ルール未適用/エラー `danger`・保護中 `success`）とヘッダー状態で視覚化し、通信失敗時は `通信エラー` を表示してトグルを安全に無効化します。
   - **遮断された項目プレビュー**: 上位のブロックドメイン（カテゴリ `Status` 付き）および非表示セレクタをコンパクト表示し、「詳細ログを開く」ボタンから別タブで `logs/index.html?tabId=<id>` を開きます。
   - **再読み込みバナー**: 全体 ON/OFF やサイト許可変更（親ドメイン削除を含む）時のみ `#reload-banner` を表示し、クリックで対象タブをリロードしてポップアップを閉じます。
   - **`?tabId=` クエリパラメータ対応**: `getRequestedTabId(window.location.search)` により、通常のツールバー起動時はアクティブタブを参照しつつ、E2E テスト時は任意の対象タブを明示的に指定してリアルな UI 操作を検証できます。
-- **遮断ログ詳細ページ**: [index.html](../src/logs/index.html)・[style.css](../src/logs/style.css)・[main.tsx](../src/logs/main.tsx)・[LogsApp.tsx](../src/logs/LogsApp.tsx) で React 19 + `design-kit` 製の拡張内部ページ（`web_accessible_resources` 非公開、ダーク標準・ライト切替対応）を提供します。
+- **遮断ログ詳細ページ**: [index.html](../src/logs/index.html)・[style.css](../src/logs/style.css)・[main.tsx](../src/logs/main.tsx)・[LogsApp.tsx](../src/logs/LogsApp.tsx)・[useTabLogs.ts](../src/logs/useTabLogs.ts) で React 19 + `design-kit` 製の拡張内部ページ（`web_accessible_resources` 非公開、ダーク標準・ライト切替対応）を提供します。
   - 対象タブ切り替え・手動更新、カテゴリ絞り込み（海外広告 / 日本広告 / トラッカー / URLフィルタ / 広告枠非表示）、キーワード検索に対応し、プライバシー保護のため URL のクエリ文字列・ハッシュを除外して表示します。
   - `onRuleMatchedDebug` が利用できない環境でも `getMatchedRules()` のルール ID からメタデータを復元し、フォールバック注意バナーを表示します。
 

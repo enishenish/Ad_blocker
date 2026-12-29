@@ -23,6 +23,7 @@ adblocker/
 │   ├── implementation-plan.md    # マイルストーン別の実装計画と検証チェックリスト
 │   └── technical-overview.md     # 技術全体像の詳細解説
 ├── eslint.config.mjs             # ESLint Flat Config（セキュリティルール含む）
+├── knip.json                     # 未使用コード検出（knip）設定
 ├── package.json
 ├── playwright.config.ts          # Playwright E2E テスト設定
 ├── tsconfig.json
@@ -39,7 +40,8 @@ adblocker/
 │   ├── background/               # Service Worker アダプタ・controller.ts・DNR同期・統計/バッジ管理
 │   ├── content/                  # document_start CSS注入・MutationObserver計測・セレクタ別詳細報告
 │   ├── popup/                    # 320px幅のポップアップUI（React 19 + design-kit）
-│   └── logs/                     # 遮断ログ詳細ページ（別タブ拡張内部ページ、React 19 + design-kit）
+│   ├── logs/                     # 遮断ログ詳細ページ（別タブ拡張内部ページ、React 19 + design-kit）
+│   └── ui/                       # UI 共通層（UI 専用: 盾アイコン・テーマフック・メッセージ送信・共通 CSS）
 └── tests/                        # Vitest テスト + Playwright E2E (tests/e2e/)
 ```
 
@@ -79,7 +81,7 @@ adblocker/
 
 ## UI Design System (`design-kit`)
 
-- UI（`src/popup/`・`src/logs/`）は `design-kit`（`Button`, `Panel`, `Field`, `ControlFrame`, `Status`, `Bracket`, `Checkbox`, `Radio`, `Switch`, `Slider`, `Progress`）と `design-kit/styles.css` を使用する。
+- UI（`src/popup/`・`src/logs/`・`src/ui/`）は `design-kit`（`Button`, `Panel`, `Field`, `ControlFrame`, `Status`, `Bracket`, `Checkbox`, `Radio`, `Switch`, `Slider`, `Progress`）と `design-kit/styles.css` を使用する。
 - UI 実装・CSS 編集の前に `nobu-design-kit` スキルを確認すること。
 - 生の HEX 色、`border-radius`、独自ボタン、ネイティブの checkbox/radio/range/progress を書かないこと。
 - UI 変更後は必ず `npm run check:design-kit`（または `npx --no-install design-kit-check src`）を実行し、違反 0 件を確認すること。
@@ -98,3 +100,4 @@ adblocker/
 - [docs/architecture.md](./docs/architecture.md) — アーキテクチャ・権限・ビルド・メッセージング設計
 - [docs/filtering-policy.md](./docs/filtering-policy.md) — フィルタリング方針・対象ネットワーク・ルール検証基準
 - [docs/implementation-plan.md](./docs/implementation-plan.md) — マイルストーン別実装計画・検証手順
+- [docs/technical-overview.md](./docs/technical-overview.md) — 技術全体像（アーキテクチャ・ビルド・DNR/コスメティック・セキュリティ・4層テスト詳細解説）
