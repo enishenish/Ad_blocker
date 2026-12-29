@@ -222,7 +222,28 @@ function isValidContentSender(
 }
 
 function serializeSettingsKey(settings: BlockerSettings): string {
-  return `${settings.enabled ? '1' : '0'}|${[...settings.allowlist].sort().join(',')}`;
+  const normalizedAllowlist = Array.from(
+    new Set(settings.allowlist.map((domain) => normalizeDomain(domain))),
+  ).sort();
+  return `${settings.enabled ? '1' : '0'}|${normalizedAllowlist.join(',')}`;
+}
+
+function parseChangedSettingsKey(change: unknown): string | null {
+  if (!change || typeof change !== 'object') {
+    return null;
+  }
+  const newValue = (change as { newValue?: unknown }).newValue;
+  if (!newValue || typeof newValue !== 'object') {
+    return null;
+  }
+  const record = newValue as { enabled?: unknown; allowlist?: unknown };
+  if (typeof record.enabled !== 'boolean' || !Array.isArray(record.allowlist)) {
+    return null;
+  }
+  if (!record.allowlist.every((item): item is string => typeof item === 'string')) {
+    return null;
+  }
+  return serializeSettingsKey({ enabled: record.enabled, allowlist: record.allowlist });
 }
 
 export function createBackgroundController(deps: BackgroundDeps) {
@@ -233,7 +254,11 @@ export function createBackgroundController(deps: BackgroundDeps) {
   let settingsQueue: Promise<unknown> = Promise.resolve();
   let dnrSyncFailed = false;
   let dnrSyncStateHydrated = false;
-  let lastSyncedSettingsKey: string | null = null;
+  let lastSyncedDnrKey: string | null = null;
+  let lastSyncedBroadcastKey: string | null = null;
+  let lastSyncedFallbackEnabled: boolean | null = null;
+  let inFlightSelfSaveKey: string | null = null;
+  let externalChangeEpoch = 0;
   let logSeq = 0;
   const tabQueues = new Map<number, Promise<unknown>>();
   const tabEpochs = new Map<number, number>();
@@ -469,14 +494,25 @@ export function createBackgroundController(deps: BackgroundDeps) {
     }
   }
 
-  async function syncFallbackBadgeOption(enabled: boolean): Promise<void> {
+  async function syncFallbackBadgeOption(enabled: boolean): Promise<boolean> {
     try {
       await deps.setExtensionActionOptions({
         displayActionCountAsBadgeText: deps.hasFeedbackListener() ? false : enabled,
       });
+      return true;
     } catch {
       // Ignore if unsupported in the current Chrome environment.
+      return false;
     }
+  }
+
+  async function syncFallbackBadgeIfNeeded(enabled: boolean, force: boolean): Promise<boolean> {
+    if (!force && lastSyncedFallbackEnabled === enabled) {
+      return true;
+    }
+    const ok = await syncFallbackBadgeOption(enabled);
+    lastSyncedFallbackEnabled = ok ? enabled : null;
+    return ok;
   }
 
   async function syncDnrWithRetry(settings: BlockerSettings): Promise<boolean> {
@@ -564,14 +600,21 @@ export function createBackgroundController(deps: BackgroundDeps) {
 
   async function applySettingsRuntime(
     settings: BlockerSettings,
-    options: { syncFallbackBadge: boolean },
+    options: { syncFallbackBadge: boolean; startExternalEpoch: number },
   ): Promise<void> {
+    const settingsKey = serializeSettingsKey(settings);
     const dnrOk = await syncDnrWithRetry(settings);
-    if (options.syncFallbackBadge) {
-      await syncFallbackBadgeOption(settings.enabled);
-    }
+    await syncFallbackBadgeIfNeeded(settings.enabled, options.syncFallbackBadge);
     await broadcastContentState(settings);
-    lastSyncedSettingsKey = dnrOk ? serializeSettingsKey(settings) : null;
+    if (!dnrOk) {
+      lastSyncedDnrKey = null;
+      lastSyncedBroadcastKey = null;
+      return;
+    }
+    if (externalChangeEpoch === options.startExternalEpoch) {
+      lastSyncedDnrKey = settingsKey;
+      lastSyncedBroadcastKey = settingsKey;
+    }
   }
 
   async function updateSettingsAndSync(
@@ -579,11 +622,20 @@ export function createBackgroundController(deps: BackgroundDeps) {
     options?: { syncFallbackBadge?: boolean; tabId?: number; incognito?: boolean },
   ): Promise<PopupState> {
     await enqueueSettingsUpdate(async () => {
+      const startExternalEpoch = externalChangeEpoch;
       const current = await deps.getSettings();
-      const saved = await deps.saveSettings(updater(current));
-      await applySettingsRuntime(saved, {
-        syncFallbackBadge: Boolean(options?.syncFallbackBadge),
-      });
+      const next = updater(current);
+      inFlightSelfSaveKey = serializeSettingsKey(next);
+      try {
+        const saved = await deps.saveSettings(next);
+        inFlightSelfSaveKey = serializeSettingsKey(saved);
+        await applySettingsRuntime(saved, {
+          syncFallbackBadge: Boolean(options?.syncFallbackBadge),
+          startExternalEpoch,
+        });
+      } finally {
+        inFlightSelfSaveKey = null;
+      }
     });
     return buildPopupState(options?.tabId, options?.incognito ?? false);
   }
@@ -825,26 +877,27 @@ export function createBackgroundController(deps: BackgroundDeps) {
 
   function initialize(): Promise<void> {
     return enqueueSettingsUpdate(async () => {
+      const startExternalEpoch = externalChangeEpoch;
       const settings = await deps.getSettings();
+      const settingsKey = serializeSettingsKey(settings);
       const dnrOk = await syncDnrWithRetry(settings);
-      await syncFallbackBadgeOption(settings.enabled);
+      await syncFallbackBadgeIfNeeded(settings.enabled, true);
 
       const tabs = await deps.queryTabs({});
       await Promise.all(tabs.map((tab) => refreshTabBadge(tab, settings)));
-      lastSyncedSettingsKey = dnrOk ? serializeSettingsKey(settings) : null;
+      // initialize() does not broadcast APPLY_CONTENT_STATE to content scripts.
+      lastSyncedBroadcastKey = null;
+      if (!dnrOk) {
+        lastSyncedDnrKey = null;
+        return;
+      }
+      if (externalChangeEpoch === startExternalEpoch) {
+        lastSyncedDnrKey = settingsKey;
+      }
     });
   }
 
-  async function shouldSkipSelfStorageSync(
-    settings: BlockerSettings,
-    isDeletion: boolean,
-  ): Promise<boolean> {
-    if (isDeletion || !dnrSyncStateHydrated || dnrSyncFailed || lastSyncedSettingsKey === null) {
-      return false;
-    }
-    if (serializeSettingsKey(settings) !== lastSyncedSettingsKey) {
-      return false;
-    }
+  async function isLiveDnrVerified(settings: BlockerSettings): Promise<boolean> {
     if (!deps.verifyDnrSynced) {
       return true;
     }
@@ -855,6 +908,25 @@ export function createBackgroundController(deps: BackgroundDeps) {
     }
   }
 
+  async function resolveStorageSkipFlags(
+    changedKey: string | null,
+    latestKey: string,
+    settings: BlockerSettings,
+  ): Promise<{ skipDnr: boolean; skipBroadcast: boolean; skipFallback: boolean }> {
+    const baseMatch =
+      changedKey !== null &&
+      changedKey === latestKey &&
+      dnrSyncStateHydrated &&
+      !dnrSyncFailed &&
+      lastSyncedDnrKey === latestKey;
+    const skipDnr = baseMatch && (await isLiveDnrVerified(settings));
+    return {
+      skipDnr,
+      skipBroadcast: skipDnr && lastSyncedBroadcastKey === latestKey,
+      skipFallback: skipDnr && lastSyncedFallbackEnabled === settings.enabled,
+    };
+  }
+
   function handleStorageChanged(
     changes: Record<string, unknown>,
     areaName: string,
@@ -862,14 +934,42 @@ export function createBackgroundController(deps: BackgroundDeps) {
     if (areaName !== 'sync' || !(SETTINGS_KEY in changes)) {
       return Promise.resolve();
     }
-    const changeRecord = changes[SETTINGS_KEY] as { newValue?: unknown } | undefined;
-    const isDeletion = !changeRecord || changeRecord.newValue === undefined;
+    const changedKey = parseChangedSettingsKey(changes[SETTINGS_KEY]);
+    const matchesSelf =
+      changedKey !== null &&
+      (changedKey === inFlightSelfSaveKey || changedKey === lastSyncedBroadcastKey);
+    if (!matchesSelf) {
+      externalChangeEpoch += 1;
+      lastSyncedBroadcastKey = null;
+    }
     return enqueueSettingsUpdate(async () => {
+      const startExternalEpoch = externalChangeEpoch;
       const settings = await deps.getSettings();
-      if (await shouldSkipSelfStorageSync(settings, isDeletion)) {
+      const latestKey = serializeSettingsKey(settings);
+      const { skipDnr, skipBroadcast, skipFallback } = await resolveStorageSkipFlags(
+        changedKey,
+        latestKey,
+        settings,
+      );
+      if (skipDnr && skipBroadcast && skipFallback) {
         return;
       }
-      await applySettingsRuntime(settings, { syncFallbackBadge: true });
+      const dnrOk = skipDnr || (await syncDnrWithRetry(settings));
+      if (!skipFallback) {
+        await syncFallbackBadgeIfNeeded(settings.enabled, true);
+      }
+      if (!skipBroadcast) {
+        await broadcastContentState(settings);
+      }
+      if (!dnrOk) {
+        lastSyncedDnrKey = null;
+        lastSyncedBroadcastKey = null;
+        return;
+      }
+      if (externalChangeEpoch === startExternalEpoch) {
+        lastSyncedDnrKey = latestKey;
+        lastSyncedBroadcastKey = latestKey;
+      }
     });
   }
 

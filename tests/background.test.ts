@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BackgroundDeps, createBackgroundController } from '../src/background/controller.js';
 import { SETTINGS_KEY } from '../src/shared/storage.js';
+import { createDeferred } from './helpers/deferred.js';
 import {
   BlockerSettings,
   ContentStateResponse,
@@ -1118,7 +1119,7 @@ describe('background controller security and concurrency', () => {
       { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
       POPUP_SENDER,
     );
-    // Final stored value is false; stale onChanged for intermediate true still triggers re-read
+    // Final stored value is false; stale onChanged for intermediate true is conservatively re-synced
     await controller.handleStorageChanged(
       { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: ['example.com'] } } },
       'sync',
@@ -1127,14 +1128,14 @@ describe('background controller security and concurrency', () => {
       enabled: false,
       allowlist: ['example.com'],
     });
-    expect(deps.syncDnrRules).toHaveBeenCalledTimes(4);
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(5);
 
     // 4. Deletion notification (newValue: undefined) always re-syncs
     await controller.handleStorageChanged(
       { [SETTINGS_KEY]: { oldValue: { enabled: false, allowlist: ['example.com'] } } },
       'sync',
     );
-    expect(deps.syncDnrRules).toHaveBeenCalledTimes(5);
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(6);
 
     // 5. Prior DNR failure forces retry on subsequent matching onChanged
     const retryMock = createHarness();
@@ -1180,5 +1181,119 @@ describe('background controller security and concurrency', () => {
     );
     expect(deps.verifyDnrSynced).toHaveBeenCalledTimes(1);
     expect(deps.syncDnrRules).toHaveBeenCalledTimes(2);
+  });
+
+  it('broadcasts final OFF state to a new tab after interleaved external ON -> OFF during self-save (P1)', async () => {
+    const { controller, deps, tabs, setSettingsSync } = createHarness({
+      settings: { enabled: true, allowlist: [] },
+    });
+    const sendTab1Started = createDeferred<void>();
+    const sendTab1Gate = createDeferred<void>();
+    let pausedOnce = false;
+    const baseSendTabMessage = deps.sendTabMessage;
+    deps.sendTabMessage = vi.fn(async (tabId, message) => {
+      if (!pausedOnce && tabId === 1) {
+        pausedOnce = true;
+        sendTab1Started.resolve();
+        await sendTab1Gate.promise;
+      }
+      return baseSendTabMessage(tabId, message);
+    });
+
+    const toggleOff = controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
+      POPUP_SENDER,
+    );
+    await sendTab1Started.promise;
+
+    // External ON fires while SET_GLOBAL_ENABLED(false) is paused in sendTabMessage
+    setSettingsSync({ enabled: true, allowlist: [] });
+    const onChangedOn = controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: [] } } },
+      'sync',
+    );
+
+    // A newly opened tab reads the transient ON state
+    const tab2 = makeTab(2, 'https://other.example.com/page', { active: false });
+    tabs.push(tab2);
+    const tab2State = (await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { id: EXT_ID, frameId: 0, url: tab2.url!, tab: tab2 },
+    )) as ContentStateResponse;
+    expect(tab2State.shouldHide).toBe(true);
+
+    // External OFF returns storage to the same key as the paused self-save
+    setSettingsSync({ enabled: false, allowlist: [] });
+    const onChangedOff = controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: false, allowlist: [] } } },
+      'sync',
+    );
+
+    sendTab1Gate.resolve();
+    await Promise.all([toggleOff, onChangedOn, onChangedOff]);
+
+    expect(deps.sendTabMessage).toHaveBeenCalledWith(2, {
+      type: 'APPLY_CONTENT_STATE',
+      shouldHide: false,
+    });
+
+    // After initialize(), matching storage.onChanged must still broadcast APPLY_CONTENT_STATE
+    const initHarness = createHarness({ settings: { enabled: false, allowlist: [] } });
+    await initHarness.controller.initialize();
+    expect(initHarness.deps.sendTabMessage).not.toHaveBeenCalled();
+
+    await initHarness.controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: false, allowlist: [] } } },
+      'sync',
+    );
+    expect(initHarness.deps.syncDnrRules).toHaveBeenCalledTimes(1);
+    expect(initHarness.deps.sendTabMessage).toHaveBeenCalledWith(1, {
+      type: 'APPLY_CONTENT_STATE',
+      shouldHide: false,
+    });
+  });
+
+  it('updates fallback badge option when external enable interleaves with TOGGLE_ALLOWLIST (P2)', async () => {
+    const { controller, deps, getSettingsSync, setSettingsSync } = createHarness({
+      settings: { enabled: false, allowlist: [] },
+      hasFeedbackListener: false,
+    });
+    await controller.initialize();
+    expect(deps.setExtensionActionOptions).toHaveBeenLastCalledWith({
+      displayActionCountAsBadgeText: false,
+    });
+
+    const getSettingsStarted = createDeferred<void>();
+    const getSettingsGate = createDeferred<void>();
+    let pausedOnce = false;
+    deps.getSettings = vi.fn(async () => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        getSettingsStarted.resolve();
+        await getSettingsGate.promise;
+      }
+      const current = getSettingsSync();
+      return { ...current, allowlist: [...current.allowlist] };
+    });
+
+    const toggleAllow = controller.handleRuntimeMessage(
+      { type: 'TOGGLE_ALLOWLIST', domain: 'example.com', allowlisted: true, tabId: 1 },
+      POPUP_SENDER,
+    );
+    await getSettingsStarted.promise;
+
+    // External ON arrives before TOGGLE_ALLOWLIST reads settings
+    setSettingsSync({ enabled: true, allowlist: [] });
+    const onChangedOn = controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: [] } } },
+      'sync',
+    );
+
+    getSettingsGate.resolve();
+    await Promise.all([toggleAllow, onChangedOn]);
+
+    expect(deps.setExtensionActionOptions).toHaveBeenLastCalledWith({
+      displayActionCountAsBadgeText: true,
+    });
   });
 });
