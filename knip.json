@@ -1,0 +1,16 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "scripts/build.mjs",
+    "src/popup/main.tsx",
+    "src/logs/main.tsx",
+    "src/background/index.ts",
+    "src/content/index.ts"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx}",
+    "scripts/**/*.mjs",
+    "tests/**/*.{ts,tsx}"
+  ],
+  "includeEntryExports": true
+}

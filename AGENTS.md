@@ -74,6 +74,7 @@ adblocker/
 
 - **TypeScript 厳格モード**: `strict: true` を維持し、`any` の使用を避ける。
 - **純粋関数の分離**: ドメイン正規化、ホワイトリスト判定、DNR ルール生成、許可ルール構築、コスメティックセレクタ解決は Chrome API に依存しない純粋関数として切り出し、Node 環境の Vitest で単体テストできるようにする。
+- **品質メトリクス計測**: ESLint（`src/**/*.{ts,tsx}`）で `complexity`（15）・`max-depth`（4）・`max-lines-per-function`（80 行）・`max-lines`（400 行）を `warn` 計測し、プロジェクト横断の未使用コードは `npm run check:dead-code`（`knip.json`）で定量計測する。
 - **既存コメント・設計意図の保持**: 無関係なコメントやドキュメントを削除・改変しない。
 
 ## UI Design System (`design-kit`)
