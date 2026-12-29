@@ -1082,4 +1082,103 @@ describe('background controller security and concurrency', () => {
     expect(fallbackLogs.networkLogs[0].source).toBe('matched_rules');
     expect(fallbackLogs.networkLogs[0].ruleLabel).toBe('doubleclick.net');
   });
+
+  it('deduplicates self-originated storage.onChanged while preserving external sync, A->B->A, deletion, retry, and cold-start sync', async () => {
+    // 1. Self-save + matching onChanged syncs DNR and broadcasts only once
+    const { deps, controller } = createHarness();
+    await controller.handleRuntimeMessage(
+      { type: 'TOGGLE_ALLOWLIST', domain: 'example.com', allowlisted: true, tabId: 1 },
+      POPUP_SENDER,
+    );
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(1);
+    expect(deps.sendTabMessage).toHaveBeenCalledTimes(1);
+
+    await controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: ['example.com'] } } },
+      'sync',
+    );
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(1);
+    expect(deps.sendTabMessage).toHaveBeenCalledTimes(1);
+
+    // 2. External write with different settings DOES sync and broadcast
+    await deps.saveSettings({ enabled: false, allowlist: ['example.com'] });
+    await controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: false, allowlist: ['example.com'] } } },
+      'sync',
+    );
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(2);
+    expect(deps.sendTabMessage).toHaveBeenCalledTimes(2);
+
+    // 3. Rapid A -> B -> A transition with interleaved onChanged applies final state accurately
+    await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: true, tabId: 1 },
+      POPUP_SENDER,
+    );
+    await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
+      POPUP_SENDER,
+    );
+    // Final stored value is false; stale onChanged for intermediate true still triggers re-read
+    await controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: ['example.com'] } } },
+      'sync',
+    );
+    expect(deps.syncDnrRules).toHaveBeenLastCalledWith({
+      enabled: false,
+      allowlist: ['example.com'],
+    });
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(4);
+
+    // 4. Deletion notification (newValue: undefined) always re-syncs
+    await controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { oldValue: { enabled: false, allowlist: ['example.com'] } } },
+      'sync',
+    );
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(5);
+
+    // 5. Prior DNR failure forces retry on subsequent matching onChanged
+    const retryMock = createHarness();
+    retryMock.deps.syncDnrRules = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('DNR_FAIL_1'))
+      .mockRejectedValueOnce(new Error('DNR_FAIL_2'))
+      .mockResolvedValue(undefined);
+    await retryMock.controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
+      POPUP_SENDER,
+    );
+    expect(retryMock.deps.syncDnrRules).toHaveBeenCalledTimes(2);
+    await retryMock.controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: false, allowlist: [] } } },
+      'sync',
+    );
+    expect(retryMock.deps.syncDnrRules).toHaveBeenCalledTimes(3);
+
+    // 6. Cold-start SW (fresh controller, lastSyncedSettingsKey === null) always syncs
+    const coldMock = createHarness();
+    await coldMock.controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: true, allowlist: [] } } },
+      'sync',
+    );
+    expect(coldMock.deps.syncDnrRules).toHaveBeenCalledTimes(1);
+    expect(coldMock.deps.sendTabMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not skip storage.onChanged when verifyDnrSynced reports mismatch', async () => {
+    const { deps, controller } = createHarness();
+    deps.verifyDnrSynced = vi.fn(async () => false);
+
+    await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
+      POPUP_SENDER,
+    );
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(1);
+
+    await controller.handleStorageChanged(
+      { [SETTINGS_KEY]: { newValue: { enabled: false, allowlist: [] } } },
+      'sync',
+    );
+    expect(deps.verifyDnrSynced).toHaveBeenCalledTimes(1);
+    expect(deps.syncDnrRules).toHaveBeenCalledTimes(2);
+  });
 });

@@ -221,6 +221,10 @@ function isValidContentSender(
   return extractHostname(sender.url) === extractHostname(sender.tab.url);
 }
 
+function serializeSettingsKey(settings: BlockerSettings): string {
+  return `${settings.enabled ? '1' : '0'}|${[...settings.allowlist].sort().join(',')}`;
+}
+
 export function createBackgroundController(deps: BackgroundDeps) {
   let totalResetGeneration = 0;
   const pendingDeltasByGen = new Map<number, number>();
@@ -229,6 +233,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
   let settingsQueue: Promise<unknown> = Promise.resolve();
   let dnrSyncFailed = false;
   let dnrSyncStateHydrated = false;
+  let lastSyncedSettingsKey: string | null = null;
   let logSeq = 0;
   const tabQueues = new Map<number, Promise<unknown>>();
   const tabEpochs = new Map<number, number>();
@@ -557,6 +562,18 @@ export function createBackgroundController(deps: BackgroundDeps) {
     );
   }
 
+  async function applySettingsRuntime(
+    settings: BlockerSettings,
+    options: { syncFallbackBadge: boolean },
+  ): Promise<void> {
+    const dnrOk = await syncDnrWithRetry(settings);
+    if (options.syncFallbackBadge) {
+      await syncFallbackBadgeOption(settings.enabled);
+    }
+    await broadcastContentState(settings);
+    lastSyncedSettingsKey = dnrOk ? serializeSettingsKey(settings) : null;
+  }
+
   async function updateSettingsAndSync(
     updater: (current: BlockerSettings) => BlockerSettings,
     options?: { syncFallbackBadge?: boolean; tabId?: number; incognito?: boolean },
@@ -564,11 +581,9 @@ export function createBackgroundController(deps: BackgroundDeps) {
     await enqueueSettingsUpdate(async () => {
       const current = await deps.getSettings();
       const saved = await deps.saveSettings(updater(current));
-      await syncDnrWithRetry(saved);
-      if (options?.syncFallbackBadge) {
-        await syncFallbackBadgeOption(saved.enabled);
-      }
-      await broadcastContentState(saved);
+      await applySettingsRuntime(saved, {
+        syncFallbackBadge: Boolean(options?.syncFallbackBadge),
+      });
     });
     return buildPopupState(options?.tabId, options?.incognito ?? false);
   }
@@ -811,12 +826,33 @@ export function createBackgroundController(deps: BackgroundDeps) {
   function initialize(): Promise<void> {
     return enqueueSettingsUpdate(async () => {
       const settings = await deps.getSettings();
-      await syncDnrWithRetry(settings);
+      const dnrOk = await syncDnrWithRetry(settings);
       await syncFallbackBadgeOption(settings.enabled);
 
       const tabs = await deps.queryTabs({});
       await Promise.all(tabs.map((tab) => refreshTabBadge(tab, settings)));
+      lastSyncedSettingsKey = dnrOk ? serializeSettingsKey(settings) : null;
     });
+  }
+
+  async function shouldSkipSelfStorageSync(
+    settings: BlockerSettings,
+    isDeletion: boolean,
+  ): Promise<boolean> {
+    if (isDeletion || !dnrSyncStateHydrated || dnrSyncFailed || lastSyncedSettingsKey === null) {
+      return false;
+    }
+    if (serializeSettingsKey(settings) !== lastSyncedSettingsKey) {
+      return false;
+    }
+    if (!deps.verifyDnrSynced) {
+      return true;
+    }
+    try {
+      return await deps.verifyDnrSynced(settings);
+    } catch {
+      return false;
+    }
   }
 
   function handleStorageChanged(
@@ -826,11 +862,14 @@ export function createBackgroundController(deps: BackgroundDeps) {
     if (areaName !== 'sync' || !(SETTINGS_KEY in changes)) {
       return Promise.resolve();
     }
+    const changeRecord = changes[SETTINGS_KEY] as { newValue?: unknown } | undefined;
+    const isDeletion = !changeRecord || changeRecord.newValue === undefined;
     return enqueueSettingsUpdate(async () => {
       const settings = await deps.getSettings();
-      await syncDnrWithRetry(settings);
-      await syncFallbackBadgeOption(settings.enabled);
-      await broadcastContentState(settings);
+      if (await shouldSkipSelfStorageSync(settings, isDeletion)) {
+        return;
+      }
+      await applySettingsRuntime(settings, { syncFallbackBadge: true });
     });
   }
 
