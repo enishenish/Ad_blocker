@@ -1,12 +1,3 @@
-body {
-  margin: 0;
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-sans);
-  font-size: var(--text-small);
-  line-height: var(--line-small);
-}
-
 .logs-page {
   max-width: 960px;
   margin: 0 auto;
@@ -31,19 +22,8 @@ body {
 }
 
 .shield-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 38px;
   height: 38px;
-  flex-shrink: 0;
-  background: var(--color-surface-raised);
-  border: var(--border-width) solid var(--color-divider);
-  color: var(--color-success);
-}
-
-.shield-check {
-  stroke: var(--color-surface);
 }
 
 .title {
@@ -90,10 +70,6 @@ body {
   flex-shrink: 0;
 }
 
-.theme-btn {
-  color: var(--color-text-muted);
-}
-
 .summary-body {
   display: flex;
   flex-direction: column;
@@ -112,12 +88,6 @@ body {
   flex-direction: column;
   min-width: 0;
   gap: 2px;
-}
-
-.card-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--color-text-muted);
 }
 
 .summary-domain {
@@ -150,10 +120,6 @@ body {
 }
 
 .stat-bracket {
-  display: flex;
-  align-items: center;
-  padding: 2px var(--space-2);
-  --bracket-edge: var(--color-control-bracket-subtle);
   --bracket-leg: 5px;
 }
 
@@ -204,14 +170,6 @@ body {
 }
 
 .count-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 var(--space-2);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: var(--color-text);
   --bracket-leg: 4px;
 }
 
@@ -305,11 +263,7 @@ body {
 }
 
 .empty-message {
-  margin: 0;
   padding: var(--space-4) 0;
-  text-align: center;
-  color: var(--color-text-muted);
-  font-size: 0.75rem;
 }
 
 .hidden {

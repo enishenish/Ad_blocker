@@ -1,4 +1,5 @@
 import 'design-kit/styles.css';
+import '../ui/common.css';
 import './style.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

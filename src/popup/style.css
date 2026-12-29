@@ -3,13 +3,7 @@ body {
   width: 320px;
   min-width: 320px;
   max-width: 320px;
-  margin: 0;
   overflow-x: hidden;
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-sans);
-  font-size: var(--text-small);
-  line-height: var(--line-small);
 }
 
 .popup {
@@ -45,19 +39,8 @@ body {
 }
 
 .shield-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 32px;
   height: 32px;
-  flex-shrink: 0;
-  background: var(--color-surface-raised);
-  color: var(--color-success);
-  border: var(--border-width) solid var(--color-divider);
-}
-
-.shield-check {
-  stroke: var(--color-surface);
 }
 
 .header-panel.is-disabled .shield-icon {
@@ -99,12 +82,6 @@ body {
 .popup-switch {
   min-height: 2rem;
   font-size: 0.8125rem;
-}
-
-.card-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--color-text-muted);
 }
 
 .site-info {
@@ -173,14 +150,6 @@ body {
   white-space: nowrap;
 }
 
-.stat-bracket {
-  display: flex;
-  align-items: center;
-  padding: 2px var(--space-2);
-  --bracket-edge: var(--color-control-bracket-subtle);
-  --bracket-leg: 4px;
-}
-
 .stat-value {
   font-family: var(--font-mono);
   font-size: var(--text-title);
@@ -209,7 +178,8 @@ body {
   min-height: 1.75rem;
 }
 
-.blocked-preview-list {
+.blocked-preview-list,
+.allowlist-items {
   list-style: none;
   margin: 0;
   padding-block: calc(var(--focus-width) + var(--focus-offset));
@@ -218,19 +188,35 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  max-height: 132px;
   overflow-y: auto;
 }
 
-.blocked-preview-item {
+.blocked-preview-list {
+  max-height: 132px;
+}
+
+.allowlist-items {
+  max-height: 112px;
+}
+
+.blocked-preview-item,
+.allowlist-item {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
   background: var(--color-bg);
   border: var(--border-width) solid var(--color-divider);
   font-size: 0.75rem;
   min-width: 0;
+}
+
+.blocked-preview-item {
+  padding: var(--space-1) var(--space-2);
+}
+
+.allowlist-item {
+  justify-content: space-between;
+  padding: 2px var(--space-2);
 }
 
 .preview-badge {
@@ -241,15 +227,19 @@ body {
   gap: var(--space-1);
 }
 
-.preview-label {
-  flex: 1;
-  min-width: 0;
+.preview-label,
+.allowlist-domain {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
   color: var(--color-text);
+}
+
+.preview-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.6875rem;
 }
 
 .preview-count {
@@ -259,49 +249,12 @@ body {
   color: var(--color-text-muted);
 }
 
-.count-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 var(--space-2);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: var(--color-text);
-  --bracket-leg: 3px;
-}
-
-.allowlist-items {
-  list-style: none;
-  margin: 0;
-  padding-block: calc(var(--focus-width) + var(--focus-offset));
-  padding-inline: 0;
-  scroll-padding-block: calc(var(--focus-width) + var(--focus-offset));
-  max-height: 112px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.allowlist-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 2px var(--space-2);
-  background: var(--color-bg);
-  border: var(--border-width) solid var(--color-divider);
-  font-size: 0.75rem;
-  min-width: 0;
-}
-
-.allowlist-domain {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  color: var(--color-text);
+.compact-btn,
+.link-btn,
+.remove-btn {
+  flex-shrink: 0;
+  --cut-control-start: var(--cut-field);
+  --cut-control-end: var(--cut-panel);
 }
 
 .compact-btn {
@@ -310,13 +263,6 @@ body {
   font-size: 0.75rem;
   line-height: 1.25;
   white-space: nowrap;
-  flex-shrink: 0;
-  --cut-control-start: var(--cut-field);
-  --cut-control-end: var(--cut-panel);
-}
-
-.theme-btn {
-  color: var(--color-text-muted);
 }
 
 .link-btn {
@@ -326,9 +272,6 @@ body {
   line-height: 1.25;
   white-space: nowrap;
   color: var(--color-text-muted);
-  flex-shrink: 0;
-  --cut-control-start: var(--cut-field);
-  --cut-control-end: var(--cut-panel);
 }
 
 .remove-btn {
@@ -337,16 +280,9 @@ body {
   padding: var(--space-1) var(--space-2);
   font-size: var(--text-small);
   line-height: 1;
-  flex-shrink: 0;
-  --cut-control-start: var(--cut-field);
-  --cut-control-end: var(--cut-panel);
 }
 
 .empty-message {
-  margin: 0;
-  font-size: 0.75rem;
-  color: var(--color-text-muted);
-  text-align: center;
   padding: var(--space-1) 0;
 }
 

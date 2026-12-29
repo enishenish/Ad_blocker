@@ -1,0 +1,59 @@
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-small);
+  line-height: var(--line-small);
+}
+
+.shield-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-divider);
+  color: var(--color-success);
+}
+
+.shield-check {
+  stroke: var(--color-surface);
+}
+
+.card-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.stat-bracket {
+  display: flex;
+  align-items: center;
+  padding: 2px var(--space-2);
+  --bracket-edge: var(--color-control-bracket-subtle);
+  --bracket-leg: 4px;
+}
+
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--space-2);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-text);
+  --bracket-leg: 3px;
+}
+
+.theme-btn {
+  color: var(--color-text-muted);
+}
+
+.empty-message {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  text-align: center;
+}
