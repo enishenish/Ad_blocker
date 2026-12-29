@@ -248,6 +248,53 @@ export function getDnrRuleMetaById(ruleId: number): DnrRuleMeta | undefined {
   return cachedRuleMetadataMap.get(ruleId);
 }
 
+function validateRuleCondition(rule: DnrBlockRule, seenFilters: Set<string>): void {
+  if (rule.condition?.domainType !== 'thirdParty') {
+    throw new Error(`Rule ${rule.id} must specify domainType: "thirdParty"`);
+  }
+
+  const filter = rule.condition.urlFilter;
+  if (typeof filter !== 'string' || filter.trim().length === 0) {
+    throw new Error(`Rule ${rule.id} has an empty urlFilter`);
+  }
+  if (seenFilters.has(filter)) {
+    throw new Error(`Duplicate urlFilter in rule ${rule.id}: ${filter}`);
+  }
+  seenFilters.add(filter);
+
+  const types = rule.condition.resourceTypes;
+  if (!Array.isArray(types) || types.length === 0) {
+    throw new Error(`Rule ${rule.id} must define at least one resourceType`);
+  }
+  for (const type of types) {
+    if ((type as string) === 'main_frame' || !VALID_RESOURCE_TYPES.has(type)) {
+      throw new Error(`Invalid resourceType "${String(type)}" in rule ${rule.id}`);
+    }
+  }
+}
+
+function validateSingleDnrRule(
+  rule: DnrBlockRule,
+  seenIds: Set<number>,
+  seenFilters: Set<string>,
+): void {
+  if (!Number.isInteger(rule.id) || rule.id < 1) {
+    throw new Error(`Invalid DNR rule id: ${String(rule.id)}`);
+  }
+  if (seenIds.has(rule.id)) {
+    throw new Error(`Duplicate DNR rule id: ${rule.id}`);
+  }
+  seenIds.add(rule.id);
+
+  if (!Number.isInteger(rule.priority) || rule.priority < 1) {
+    throw new Error(`Invalid priority for rule ${rule.id}: ${rule.priority}`);
+  }
+  if (rule.action?.type !== 'block') {
+    throw new Error(`Invalid action type for rule ${rule.id}`);
+  }
+  validateRuleCondition(rule, seenFilters);
+}
+
 /**
  * Validates generated DNR rules for schema invariants before writing JSON or shipping.
  */
@@ -258,43 +305,7 @@ export function validateDnrRules(rules: readonly DnrBlockRule[]): void {
 
   const seenIds = new Set<number>();
   const seenFilters = new Set<string>();
-
   for (const rule of rules) {
-    if (!Number.isInteger(rule.id) || rule.id < 1) {
-      throw new Error(`Invalid DNR rule id: ${String(rule.id)}`);
-    }
-    if (seenIds.has(rule.id)) {
-      throw new Error(`Duplicate DNR rule id: ${rule.id}`);
-    }
-    seenIds.add(rule.id);
-
-    if (!Number.isInteger(rule.priority) || rule.priority < 1) {
-      throw new Error(`Invalid priority for rule ${rule.id}: ${rule.priority}`);
-    }
-    if (rule.action?.type !== 'block') {
-      throw new Error(`Invalid action type for rule ${rule.id}`);
-    }
-    if (rule.condition?.domainType !== 'thirdParty') {
-      throw new Error(`Rule ${rule.id} must specify domainType: "thirdParty"`);
-    }
-
-    const filter = rule.condition.urlFilter;
-    if (typeof filter !== 'string' || filter.trim().length === 0) {
-      throw new Error(`Rule ${rule.id} has an empty urlFilter`);
-    }
-    if (seenFilters.has(filter)) {
-      throw new Error(`Duplicate urlFilter in rule ${rule.id}: ${filter}`);
-    }
-    seenFilters.add(filter);
-
-    const types = rule.condition.resourceTypes;
-    if (!Array.isArray(types) || types.length === 0) {
-      throw new Error(`Rule ${rule.id} must define at least one resourceType`);
-    }
-    for (const type of types) {
-      if ((type as string) === 'main_frame' || !VALID_RESOURCE_TYPES.has(type)) {
-        throw new Error(`Invalid resourceType "${String(type)}" in rule ${rule.id}`);
-      }
-    }
+    validateSingleDnrRule(rule, seenIds, seenFilters);
   }
 }

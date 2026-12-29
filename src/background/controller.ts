@@ -130,6 +130,39 @@ function summarizeTopBlockedDomains(
     .slice(0, limit);
 }
 
+function parseSingleCosmeticDetail(
+  item: unknown,
+  allowedSelectors: ReadonlySet<string>,
+  seenSelectors: ReadonlySet<string>,
+  totalCount: number,
+): CosmeticBlockDetail | null {
+  if (!item || typeof item !== 'object') {
+    return null;
+  }
+  const candidate = item as { selector?: unknown; count?: unknown };
+  if (typeof candidate.selector !== 'string') {
+    return null;
+  }
+  const trimmedSelector = candidate.selector.trim();
+  if (
+    trimmedSelector.length === 0 ||
+    candidate.selector.length > 200 ||
+    seenSelectors.has(trimmedSelector) ||
+    !allowedSelectors.has(trimmedSelector)
+  ) {
+    return null;
+  }
+  if (
+    typeof candidate.count !== 'number' ||
+    !Number.isSafeInteger(candidate.count) ||
+    candidate.count < 1 ||
+    candidate.count > totalCount
+  ) {
+    return null;
+  }
+  return { selector: trimmedSelector, count: candidate.count };
+}
+
 function parseCosmeticDetails(
   raw: unknown,
   allowedSelectors: ReadonlySet<string>,
@@ -148,34 +181,12 @@ function parseCosmeticDetails(
   const sanitized: CosmeticBlockDetail[] = [];
   const seenSelectors = new Set<string>();
   for (const item of raw) {
-    if (!item || typeof item !== 'object') {
+    const parsed = parseSingleCosmeticDetail(item, allowedSelectors, seenSelectors, totalCount);
+    if (!parsed) {
       return null;
     }
-    const candidate = item as { selector?: unknown; count?: unknown };
-    if (
-      typeof candidate.selector !== 'string' ||
-      candidate.selector.trim().length === 0 ||
-      candidate.selector.length > 200
-    ) {
-      return null;
-    }
-    const trimmedSelector = candidate.selector.trim();
-    if (seenSelectors.has(trimmedSelector) || !allowedSelectors.has(trimmedSelector)) {
-      return null;
-    }
-    if (
-      typeof candidate.count !== 'number' ||
-      !Number.isSafeInteger(candidate.count) ||
-      candidate.count < 1 ||
-      candidate.count > totalCount
-    ) {
-      return null;
-    }
-    seenSelectors.add(trimmedSelector);
-    sanitized.push({
-      selector: trimmedSelector,
-      count: candidate.count,
-    });
+    seenSelectors.add(parsed.selector);
+    sanitized.push(parsed);
   }
 
   sanitized.sort((a, b) => b.count - a.count || a.selector.localeCompare(b.selector));
@@ -510,6 +521,15 @@ export function createBackgroundController(deps: BackgroundDeps) {
     });
   }
 
+  async function refreshTabBadge(tab: chrome.tabs.Tab, settings: BlockerSettings): Promise<TabStats | null> {
+    if (tab.id === undefined) {
+      return null;
+    }
+    const stats = tab.incognito ? null : await deps.getTabStats(tab.id);
+    await updateBadgeForTab(tab.id, tab.url, settings, stats, Boolean(tab.incognito));
+    return stats;
+  }
+
   async function broadcastContentState(settings: BlockerSettings): Promise<void> {
     const tabs = await deps.queryTabs({});
 
@@ -518,8 +538,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
         if (tab.id === undefined) {
           return;
         }
-        const stats = tab.incognito ? null : await deps.getTabStats(tab.id);
-        await updateBadgeForTab(tab.id, tab.url, settings, stats, Boolean(tab.incognito));
+        await refreshTabBadge(tab, settings);
         if (tab.incognito || !isSupportedPageUrl(tab.url)) {
           return;
         }
@@ -675,6 +694,18 @@ export function createBackgroundController(deps: BackgroundDeps) {
     return { tabId, supported, hostname, allowlisted, stats };
   }
 
+  async function resolveRequestedOrFallbackTab(
+    requestedTabId: number | undefined,
+    senderIncognito: boolean,
+    fallback: () => Promise<chrome.tabs.Tab | null>,
+  ): Promise<chrome.tabs.Tab | null> {
+    if (typeof requestedTabId === 'number') {
+      const fetched = await deps.getTab(requestedTabId);
+      return fetched && Boolean(fetched.incognito) === senderIncognito ? fetched : null;
+    }
+    return fallback();
+  }
+
   async function buildPopupState(
     requestedTabId?: number,
     senderIncognito = false,
@@ -687,14 +718,14 @@ export function createBackgroundController(deps: BackgroundDeps) {
       deps.getTotalBlockedCount(),
     ]);
 
-    let targetTab: chrome.tabs.Tab | null;
-    if (typeof requestedTabId === 'number') {
-      const fetched = await deps.getTab(requestedTabId);
-      targetTab = fetched && Boolean(fetched.incognito) === senderIncognito ? fetched : null;
-    } else {
-      const [active] = await deps.queryTabs({ active: true, currentWindow: true });
-      targetTab = active && Boolean(active.incognito) === senderIncognito ? active : null;
-    }
+    const targetTab = await resolveRequestedOrFallbackTab(
+      requestedTabId,
+      senderIncognito,
+      async () => {
+        const [active] = await deps.queryTabs({ active: true, currentWindow: true });
+        return active && Boolean(active.incognito) === senderIncognito ? active : null;
+      },
+    );
 
     const snapshot = await resolveTabSnapshot(targetTab, settings);
     const stats = snapshot.stats;
@@ -752,14 +783,11 @@ export function createBackgroundController(deps: BackgroundDeps) {
       }),
     );
 
-    let targetTab: chrome.tabs.Tab | null;
-    if (typeof requestedTabId === 'number') {
-      const fetched = await deps.getTab(requestedTabId);
-      targetTab = fetched && Boolean(fetched.incognito) === senderIncognito ? fetched : null;
-    } else {
-      targetTab =
-        supportedTabs.find((tab) => tab.active) ?? supportedTabs[0] ?? null;
-    }
+    const targetTab = await resolveRequestedOrFallbackTab(
+      requestedTabId,
+      senderIncognito,
+      async () => supportedTabs.find((tab) => tab.active) ?? supportedTabs[0] ?? null,
+    );
 
     const snapshot = await resolveTabSnapshot(targetTab, settings);
     const stats = snapshot.stats;
@@ -787,15 +815,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
       await syncFallbackBadgeOption(settings.enabled);
 
       const tabs = await deps.queryTabs({});
-      await Promise.all(
-        tabs.map(async (tab) => {
-          if (tab.id === undefined) {
-            return;
-          }
-          const stats = tab.incognito ? null : await deps.getTabStats(tab.id);
-          await updateBadgeForTab(tab.id, tab.url, settings, stats, Boolean(tab.incognito));
-        }),
-      );
+      await Promise.all(tabs.map((tab) => refreshTabBadge(tab, settings)));
     });
   }
 
@@ -812,6 +832,90 @@ export function createBackgroundController(deps: BackgroundDeps) {
       await syncFallbackBadgeOption(settings.enabled);
       await broadcastContentState(settings);
     });
+  }
+
+  function isValidBatchTab(
+    tabId: number,
+    expectedEpoch: number,
+    tab: chrome.tabs.Tab | null,
+  ): tab is chrome.tabs.Tab & { url: string } {
+    return (
+      Boolean(tab) &&
+      !tab!.incognito &&
+      isSupportedPageUrl(tab!.url) &&
+      !closedTabs.has(tabId) &&
+      getTabEpoch(tabId) === expectedEpoch
+    );
+  }
+
+  function filterAcceptedEvents(
+    tabId: number,
+    events: readonly MatchedRuleEvent[],
+    currentDocId: string | undefined,
+  ): MatchedRuleEvent[] {
+    return events.filter((candidate) => {
+      const candidateTopLevel = candidate.frameId === undefined || candidate.frameId === 0;
+      return !(candidateTopLevel && isStaleDocument(tabId, candidate.documentId, currentDocId));
+    });
+  }
+
+  async function processDrainedNetworkBatch(key: string): Promise<void> {
+    pendingNetworkFlushPromises.delete(key);
+    const drained = pendingNetworkBatches.get(key);
+    pendingNetworkBatches.delete(key);
+    if (!drained || drained.buckets.size === 0 || closedTabs.has(drained.tabId)) {
+      return;
+    }
+    if (getTabEpoch(drained.tabId) !== drained.epoch) {
+      return;
+    }
+
+    await ensureDnrSyncStateHydrated();
+    const [settings, tab] = await Promise.all([deps.getSettings(), deps.getTab(drained.tabId)]);
+    if (!isValidBatchTab(drained.tabId, drained.epoch, tab)) {
+      return;
+    }
+
+    const hostname = extractHostname(tab.url);
+    const current = await getOrCreateTabStats(drained.tabId, hostname);
+
+    let acceptedTotal = 0;
+    for (const bucket of drained.buckets.values()) {
+      if (bucket.isTopLevel && isStaleDocument(drained.tabId, bucket.docId, current.documentId)) {
+        continue;
+      }
+      acceptedTotal += bucket.count;
+      scheduleTotalCountFlush(bucket.resetGen, bucket.count);
+    }
+
+    if (acceptedTotal === 0) {
+      return;
+    }
+
+    const acceptedEvents = filterAcceptedEvents(
+      drained.tabId,
+      drained.latestEvents,
+      current.documentId,
+    );
+    const newEntries = acceptedEvents.map((ev) =>
+      buildNetworkLogEntry(ev.ruleId, {
+        url: ev.url,
+        resourceType: ev.resourceType,
+        timeStamp: ev.timeStamp,
+        source: 'debug',
+      }),
+    );
+
+    const updated: TabStats = {
+      ...current,
+      networkBlocked: current.networkBlocked + acceptedTotal,
+      networkLogs: [...newEntries.reverse(), ...current.networkLogs].slice(
+        0,
+        MAX_NETWORK_LOGS_PER_TAB,
+      ),
+    };
+    await deps.setTabStats(updated);
+    await updateBadgeForTab(drained.tabId, tab.url, settings, updated, false);
   }
 
   function handleRuleMatched(event: MatchedRuleEvent): Promise<void> {
@@ -857,72 +961,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
       return existingDrain;
     }
 
-    const drainPromise = enqueueTabUpdate(tabId, async () => {
-      pendingNetworkFlushPromises.delete(key);
-      const drained = pendingNetworkBatches.get(key);
-      pendingNetworkBatches.delete(key);
-      if (!drained || drained.buckets.size === 0 || closedTabs.has(tabId)) {
-        return;
-      }
-      if (getTabEpoch(tabId) !== drained.epoch) {
-        return;
-      }
-
-      await ensureDnrSyncStateHydrated();
-      const [settings, tab] = await Promise.all([deps.getSettings(), deps.getTab(tabId)]);
-      if (!tab || tab.incognito || !isSupportedPageUrl(tab.url)) {
-        return;
-      }
-      if (closedTabs.has(tabId) || getTabEpoch(tabId) !== drained.epoch) {
-        return;
-      }
-
-      const hostname = extractHostname(tab.url);
-      const current = await getOrCreateTabStats(tabId, hostname);
-
-      let acceptedTotal = 0;
-      for (const bucket of drained.buckets.values()) {
-        if (bucket.isTopLevel && isStaleDocument(tabId, bucket.docId, current.documentId)) {
-          continue;
-        }
-        acceptedTotal += bucket.count;
-        scheduleTotalCountFlush(bucket.resetGen, bucket.count);
-      }
-
-      if (acceptedTotal === 0) {
-        return;
-      }
-
-      const acceptedEvents: MatchedRuleEvent[] = [];
-      for (const candidate of drained.latestEvents) {
-        const candidateTopLevel = candidate.frameId === undefined || candidate.frameId === 0;
-        if (candidateTopLevel && isStaleDocument(tabId, candidate.documentId, current.documentId)) {
-          continue;
-        }
-        acceptedEvents.push(candidate);
-      }
-
-      const newEntries = acceptedEvents.map((ev) =>
-        buildNetworkLogEntry(ev.ruleId, {
-          url: ev.url,
-          resourceType: ev.resourceType,
-          timeStamp: ev.timeStamp,
-          source: 'debug',
-        }),
-      );
-
-      const updated: TabStats = {
-        ...current,
-        networkBlocked: current.networkBlocked + acceptedTotal,
-        networkLogs: [...newEntries.reverse(), ...current.networkLogs].slice(
-          0,
-          MAX_NETWORK_LOGS_PER_TAB,
-        ),
-      };
-      await deps.setTabStats(updated);
-      await updateBadgeForTab(tabId, tab.url, settings, updated, false);
-    });
-
+    const drainPromise = enqueueTabUpdate(tabId, () => processDrainedNetworkBatch(key));
     pendingNetworkFlushPromises.set(key, drainPromise);
     return drainPromise;
   }
@@ -1029,6 +1068,176 @@ export function createBackgroundController(deps: BackgroundDeps) {
     });
   }
 
+  function extractDocumentId(value: unknown): string | undefined {
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
+  }
+
+  function isValidCosmeticCount(value: unknown): value is number {
+    return (
+      typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
+      value >= 0 &&
+      value <= MAX_COSMETIC_COUNT
+    );
+  }
+
+  async function handleGetContentState(
+    sender: { tab: chrome.tabs.Tab & { id: number; url: string }; documentId?: string },
+  ): Promise<ContentStateResponse> {
+    const tabId = sender.tab.id;
+    const reportedHost = extractHostname(sender.tab.url);
+    const senderDocId = extractDocumentId(sender.documentId);
+    if (senderDocId) {
+      const prevDoc = tabActiveDocumentIds.get(tabId);
+      if (prevDoc && prevDoc !== senderDocId) {
+        addRetiredDocumentId(prevDoc);
+      }
+      tabActiveDocumentIds.set(tabId, senderDocId);
+      await enqueueTabUpdate(tabId, async () => {
+        if (closedTabs.has(tabId)) {
+          return;
+        }
+        const existing = await deps.getTabStats(tabId);
+        if (!existing) {
+          await deps.setTabStats(createEmptyTabStats(tabId, reportedHost, 0, senderDocId));
+          return;
+        }
+        if (existing.documentId && existing.documentId !== senderDocId) {
+          addRetiredDocumentId(existing.documentId);
+          await deps.setTabStats({
+            ...existing,
+            hostname: reportedHost,
+            documentId: senderDocId,
+            cosmeticHidden: 0,
+            cosmeticDetails: [],
+          });
+        } else if (!existing.documentId) {
+          await deps.setTabStats({ ...existing, documentId: senderDocId });
+        }
+      });
+    }
+    const settings = await deps.getSettings();
+    return { shouldHide: settings.enabled && !isHostAllowlisted(reportedHost, settings.allowlist) };
+  }
+
+  async function handleReportCosmeticCount(
+    msg: Extract<RuntimeMessage, { type: 'REPORT_COSMETIC_COUNT' }>,
+    sender: { tab: chrome.tabs.Tab & { id: number; url: string }; documentId?: string },
+  ): Promise<{ ok: true } | MessageErrorResponse> {
+    const tabId = sender.tab.id;
+    if (isRateLimited(tabId)) {
+      return { error: 'RATE_LIMITED' };
+    }
+    if (!isValidCosmeticCount(msg.count)) {
+      return { error: 'INVALID_PAYLOAD' };
+    }
+    const reportedHost = extractHostname(sender.tab.url);
+    const allowedSelectors = new Set(getCosmeticSelectorsForHost(reportedHost));
+    const details = parseCosmeticDetails(msg.details, allowedSelectors, msg.count);
+    if (details === null) {
+      return { error: 'INVALID_PAYLOAD' };
+    }
+
+    const expectedEpoch = getTabEpoch(tabId);
+    const senderDocId = extractDocumentId(sender.documentId);
+    await enqueueTabUpdate(tabId, async () => {
+      if (closedTabs.has(tabId) || getTabEpoch(tabId) !== expectedEpoch) {
+        return;
+      }
+      await ensureDnrSyncStateHydrated();
+      const [settings, liveTab] = await Promise.all([deps.getSettings(), deps.getTab(tabId)]);
+      if (
+        !liveTab ||
+        liveTab.incognito ||
+        !isSupportedPageUrl(liveTab.url) ||
+        extractHostname(liveTab.url) !== reportedHost
+      ) {
+        return;
+      }
+      const existing = await deps.getTabStats(tabId);
+      if (isStaleDocument(tabId, senderDocId, existing?.documentId)) {
+        return;
+      }
+      const current =
+        existing && (existing.hostname === reportedHost || reportedHost === null)
+          ? existing
+          : createEmptyTabStats(tabId, reportedHost, 0, senderDocId);
+      const updated: TabStats = {
+        ...current,
+        ...(senderDocId && !current.documentId ? { documentId: senderDocId } : {}),
+        cosmeticHidden: msg.count,
+        cosmeticDetails: msg.count === 0 ? [] : details,
+      };
+      await deps.setTabStats(updated);
+      await updateBadgeForTab(tabId, liveTab.url, settings, updated, false);
+    });
+    return { ok: true };
+  }
+
+  async function handleAllowlistMessage(
+    msg: Extract<RuntimeMessage, { type: 'TOGGLE_ALLOWLIST' | 'REMOVE_ALLOWLIST_DOMAIN' }>,
+    senderIncognito: boolean,
+  ): Promise<PopupState | MessageErrorResponse> {
+    if (
+      typeof msg.domain !== 'string' ||
+      !isValidDomain(msg.domain) ||
+      !isValidOptionalTabId(msg.tabId)
+    ) {
+      return { error: 'INVALID_PAYLOAD' };
+    }
+    if (msg.type === 'TOGGLE_ALLOWLIST' && typeof msg.allowlisted !== 'boolean') {
+      return { error: 'INVALID_PAYLOAD' };
+    }
+    const domain = normalizeDomain(msg.domain);
+    return updateSettingsAndSync(
+      (current) => ({
+        ...current,
+        allowlist:
+          msg.type === 'TOGGLE_ALLOWLIST'
+            ? msg.allowlisted
+              ? [...current.allowlist, domain]
+              : removeMatchingAllowlistEntries(current.allowlist, domain)
+            : current.allowlist.filter((item) => item !== domain),
+      }),
+      { tabId: msg.tabId, incognito: senderIncognito },
+    );
+  }
+
+  async function handleManagementMessage(
+    msg: RuntimeMessage,
+    senderIncognito: boolean,
+  ): Promise<PopupState | TabBlockLogsState | MessageErrorResponse> {
+    switch (msg.type) {
+      case 'GET_POPUP_STATE':
+        return isValidOptionalTabId(msg.tabId)
+          ? buildPopupState(msg.tabId, senderIncognito)
+          : { error: 'INVALID_PAYLOAD' };
+      case 'GET_TAB_BLOCK_LOGS':
+        return isValidOptionalTabId(msg.tabId)
+          ? buildTabBlockLogs(msg.tabId, senderIncognito)
+          : { error: 'INVALID_PAYLOAD' };
+      case 'SET_GLOBAL_ENABLED':
+        if (typeof msg.enabled !== 'boolean' || !isValidOptionalTabId(msg.tabId)) {
+          return { error: 'INVALID_PAYLOAD' };
+        }
+        return updateSettingsAndSync(
+          (current) => ({ ...current, enabled: msg.enabled }),
+          { syncFallbackBadge: true, tabId: msg.tabId, incognito: senderIncognito },
+        );
+      case 'TOGGLE_ALLOWLIST':
+      case 'REMOVE_ALLOWLIST_DOMAIN':
+        return handleAllowlistMessage(msg, senderIncognito);
+      case 'RESET_TOTAL_COUNT':
+        if (!isValidOptionalTabId(msg.tabId)) {
+          return { error: 'INVALID_PAYLOAD' };
+        }
+        await resetTotalCountSerialized();
+        return buildPopupState(msg.tabId, senderIncognito);
+      default:
+        return { error: 'UNKNOWN_MESSAGE_TYPE' };
+    }
+  }
+
   async function handleRuntimeMessage(
     message: unknown,
     sender: Pick<chrome.runtime.MessageSender, 'id' | 'tab' | 'url' | 'frameId' | 'documentId'>,
@@ -1047,112 +1256,15 @@ export function createBackgroundController(deps: BackgroundDeps) {
 
     try {
       if (msg.type === 'GET_CONTENT_STATE') {
-        if (!isValidContentSender(sender)) {
-          return { error: 'FORBIDDEN_SENDER' };
-        }
-        const tabId = sender.tab.id;
-        const reportedHost = extractHostname(sender.tab.url);
-        const senderDocId =
-          typeof sender.documentId === 'string' && sender.documentId.length > 0
-            ? sender.documentId
-            : undefined;
-        if (senderDocId) {
-          const prevDoc = tabActiveDocumentIds.get(tabId);
-          if (prevDoc && prevDoc !== senderDocId) {
-            addRetiredDocumentId(prevDoc);
-          }
-          tabActiveDocumentIds.set(tabId, senderDocId);
-          await enqueueTabUpdate(tabId, async () => {
-            if (closedTabs.has(tabId)) {
-              return;
-            }
-            const existing = await deps.getTabStats(tabId);
-            if (!existing) {
-              await deps.setTabStats(createEmptyTabStats(tabId, reportedHost, 0, senderDocId));
-              return;
-            }
-            if (existing.documentId && existing.documentId !== senderDocId) {
-              addRetiredDocumentId(existing.documentId);
-              await deps.setTabStats({
-                ...existing,
-                hostname: reportedHost,
-                documentId: senderDocId,
-                cosmeticHidden: 0,
-                cosmeticDetails: [],
-              });
-            } else if (!existing.documentId) {
-              await deps.setTabStats({
-                ...existing,
-                documentId: senderDocId,
-              });
-            }
-          });
-        }
-        const settings = await deps.getSettings();
-        const shouldHide = settings.enabled && !isHostAllowlisted(reportedHost, settings.allowlist);
-        return { shouldHide };
+        return isValidContentSender(sender)
+          ? await handleGetContentState(sender)
+          : { error: 'FORBIDDEN_SENDER' };
       }
-
       if (msg.type === 'REPORT_COSMETIC_COUNT') {
-        if (!isValidContentSender(sender)) {
-          return { error: 'FORBIDDEN_SENDER' };
-        }
-        const tabId = sender.tab.id;
-        if (isRateLimited(tabId)) {
-          return { error: 'RATE_LIMITED' };
-        }
-        if (
-          typeof msg.count !== 'number' ||
-          !Number.isSafeInteger(msg.count) ||
-          msg.count < 0 ||
-          msg.count > MAX_COSMETIC_COUNT
-        ) {
-          return { error: 'INVALID_PAYLOAD' };
-        }
-        const reportedHost = extractHostname(sender.tab.url);
-        const allowedSelectors = new Set(getCosmeticSelectorsForHost(reportedHost));
-        const details = parseCosmeticDetails(msg.details, allowedSelectors, msg.count);
-        if (details === null) {
-          return { error: 'INVALID_PAYLOAD' };
-        }
-
-        const expectedEpoch = getTabEpoch(tabId);
-        const senderDocId =
-          typeof sender.documentId === 'string' && sender.documentId.length > 0
-            ? sender.documentId
-            : undefined;
-        await enqueueTabUpdate(tabId, async () => {
-          if (closedTabs.has(tabId) || getTabEpoch(tabId) !== expectedEpoch) {
-            return;
-          }
-          await ensureDnrSyncStateHydrated();
-          const [settings, liveTab] = await Promise.all([deps.getSettings(), deps.getTab(tabId)]);
-          if (!liveTab || liveTab.incognito || !isSupportedPageUrl(liveTab.url)) {
-            return;
-          }
-          if (extractHostname(liveTab.url) !== reportedHost) {
-            return;
-          }
-          const existing = await deps.getTabStats(tabId);
-          if (isStaleDocument(tabId, senderDocId, existing?.documentId)) {
-            return;
-          }
-          const current =
-            existing && (existing.hostname === reportedHost || reportedHost === null)
-              ? existing
-              : createEmptyTabStats(tabId, reportedHost, 0, senderDocId);
-          const updated: TabStats = {
-            ...current,
-            ...(senderDocId && !current.documentId ? { documentId: senderDocId } : {}),
-            cosmeticHidden: msg.count,
-            cosmeticDetails: msg.count === 0 ? [] : details,
-          };
-          await deps.setTabStats(updated);
-          await updateBadgeForTab(tabId, liveTab.url, settings, updated, false);
-        });
-        return { ok: true };
+        return isValidContentSender(sender)
+          ? await handleReportCosmeticCount(msg, sender)
+          : { error: 'FORBIDDEN_SENDER' };
       }
-
       if (msg.type === 'APPLY_CONTENT_STATE') {
         return { error: 'INVALID_MESSAGE' };
       }
@@ -1164,78 +1276,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
         return { error: 'FORBIDDEN_SENDER' };
       }
 
-      const senderIncognito = Boolean(sender.tab?.incognito);
-
-      switch (msg.type) {
-        case 'GET_POPUP_STATE': {
-          if (!isValidOptionalTabId(msg.tabId)) {
-            return { error: 'INVALID_PAYLOAD' };
-          }
-          return await buildPopupState(msg.tabId, senderIncognito);
-        }
-        case 'GET_TAB_BLOCK_LOGS': {
-          if (!isValidOptionalTabId(msg.tabId)) {
-            return { error: 'INVALID_PAYLOAD' };
-          }
-          return await buildTabBlockLogs(msg.tabId, senderIncognito);
-        }
-        case 'SET_GLOBAL_ENABLED': {
-          if (typeof msg.enabled !== 'boolean' || !isValidOptionalTabId(msg.tabId)) {
-            return { error: 'INVALID_PAYLOAD' };
-          }
-          return await updateSettingsAndSync(
-            (current) => ({ ...current, enabled: msg.enabled }),
-            { syncFallbackBadge: true, tabId: msg.tabId, incognito: senderIncognito },
-          );
-        }
-        case 'TOGGLE_ALLOWLIST': {
-          if (
-            typeof msg.domain !== 'string' ||
-            typeof msg.allowlisted !== 'boolean' ||
-            !isValidDomain(msg.domain) ||
-            !isValidOptionalTabId(msg.tabId)
-          ) {
-            return { error: 'INVALID_PAYLOAD' };
-          }
-          const domain = normalizeDomain(msg.domain);
-          return await updateSettingsAndSync(
-            (current) => ({
-              ...current,
-              allowlist: msg.allowlisted
-                ? [...current.allowlist, domain]
-                : removeMatchingAllowlistEntries(current.allowlist, domain),
-            }),
-            { tabId: msg.tabId, incognito: senderIncognito },
-          );
-        }
-        case 'REMOVE_ALLOWLIST_DOMAIN': {
-          if (
-            typeof msg.domain !== 'string' ||
-            !isValidDomain(msg.domain) ||
-            !isValidOptionalTabId(msg.tabId)
-          ) {
-            return { error: 'INVALID_PAYLOAD' };
-          }
-          const domain = normalizeDomain(msg.domain);
-          return await updateSettingsAndSync(
-            (current) => ({
-              ...current,
-              allowlist: current.allowlist.filter((item) => item !== domain),
-            }),
-            { tabId: msg.tabId, incognito: senderIncognito },
-          );
-        }
-        case 'RESET_TOTAL_COUNT': {
-          if (!isValidOptionalTabId(msg.tabId)) {
-            return { error: 'INVALID_PAYLOAD' };
-          }
-          await resetTotalCountSerialized();
-          return await buildPopupState(msg.tabId, senderIncognito);
-        }
-        default: {
-          return { error: 'UNKNOWN_MESSAGE_TYPE' };
-        }
-      }
+      return await handleManagementMessage(msg, Boolean(sender.tab?.incognito));
     } catch (err) {
       return {
         error: err instanceof Error ? err.message : 'INTERNAL_ERROR',

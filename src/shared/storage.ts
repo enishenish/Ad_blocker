@@ -88,31 +88,36 @@ export async function resetTotalBlockedCount(): Promise<void> {
   await setTotalBlockedCount(0);
 }
 
-export async function getTabStats(tabId: number): Promise<TabStats | null> {
-  const key = tabStatsKey(tabId);
-  const stored = await chrome.storage.session.get(key);
-  const stats = stored[key] as Partial<TabStats> | undefined;
-  if (!stats || typeof stats !== 'object') {
+function normalizeGeneration(raw: unknown): number {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : 0;
+}
+
+function normalizeTabStats(raw: unknown, fallbackTabId: number): TabStats | null {
+  if (!raw || typeof raw !== 'object') {
     return null;
   }
+  const stats = raw as Partial<TabStats>;
+  const documentId =
+    typeof stats.documentId === 'string' && stats.documentId.length > 0
+      ? stats.documentId
+      : undefined;
   return {
-    tabId: typeof stats.tabId === 'number' ? stats.tabId : tabId,
+    tabId: typeof stats.tabId === 'number' ? stats.tabId : fallbackTabId,
     hostname: typeof stats.hostname === 'string' || stats.hostname === null ? stats.hostname : null,
     networkBlocked: typeof stats.networkBlocked === 'number' ? stats.networkBlocked : 0,
     cosmeticHidden: typeof stats.cosmeticHidden === 'number' ? stats.cosmeticHidden : 0,
     navigationTime: typeof stats.navigationTime === 'number' ? stats.navigationTime : Date.now(),
-    generation:
-      typeof stats.generation === 'number' &&
-      Number.isInteger(stats.generation) &&
-      stats.generation >= 0
-        ? stats.generation
-        : 0,
-    ...(typeof stats.documentId === 'string' && stats.documentId.length > 0
-      ? { documentId: stats.documentId }
-      : {}),
+    generation: normalizeGeneration(stats.generation),
+    ...(documentId ? { documentId } : {}),
     networkLogs: Array.isArray(stats.networkLogs) ? stats.networkLogs : [],
     cosmeticDetails: Array.isArray(stats.cosmeticDetails) ? stats.cosmeticDetails : [],
   };
+}
+
+export async function getTabStats(tabId: number): Promise<TabStats | null> {
+  const key = tabStatsKey(tabId);
+  const stored = await chrome.storage.session.get(key);
+  return normalizeTabStats(stored[key], tabId);
 }
 
 export async function getDnrSyncFailed(): Promise<boolean> {
