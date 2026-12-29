@@ -125,7 +125,7 @@ flowchart TD
 [content/index.ts](../src/content/index.ts) の `createCosmeticController` は以下のライフサイクルで動作します。
 
 1. **`document_start` での早期 CSS 注入**: ページ描画前に `getSettings()` を読み込み、有効かつホワイトリスト外であれば `<style id="simple-adblocker-cosmetic">`（`display: none !important; visibility: hidden !important;`）を `document.head ?? document.documentElement` に注入し、広告枠のちらつき（FOUC）を防ぎます。
-2. **要素数計測とスロットル付き監視**: `DOMContentLoaded` 後（または即時）に `countMatchingElements()` で一致要素数を計測し、以降は `MutationObserver`（`childList: true, subtree: true`）を **250ms デバウンス**で動かして動的挿入された広告枠も再計測します。件数に変化があった場合のみ `REPORT_COSMETIC_COUNT` を送信します。
+2. **要素数計測とスロットル付き監視**: `DOMContentLoaded` 後（または即時）に `collectCosmeticMatches()` で一致要素数とセレクタ別内訳を計測し、以降は `MutationObserver`（`childList: true, subtree: true`）を **250ms デバウンス**で動かして動的挿入された広告枠も再計測します。件数または内訳に変化があった場合のみ `REPORT_COSMETIC_COUNT` を送信します。
 3. **ライブ状態反映**: Popup 等からの操作で `APPLY_CONTENT_STATE` を受信すると、リロードを待たずに `<style>` の注入・削除と `MutationObserver` の開始・停止を即時切り替えます。
 
 ---

@@ -1,35 +1,17 @@
 import { buildCosmeticCss, getCosmeticSelectorsForHost } from '../rules/cosmeticSelectors.js';
 import { extractHostname } from '../shared/domain.js';
 import {
+  BackgroundToContentMessage,
   ContentStateResponse,
+  ContentToBackgroundMessage,
   CosmeticBlockDetail,
   MAX_COSMETIC_DETAILS_PER_TAB,
-  RuntimeMessage,
 } from '../shared/types.js';
 
 export const STYLE_ELEMENT_ID = 'simple-adblocker-cosmetic';
 export const MAX_STYLE_REINJECTIONS = 5;
 
-export function countMatchingElements(doc: Document, selectors: readonly string[]): number {
-  if (!doc.documentElement || selectors.length === 0) {
-    return 0;
-  }
-  try {
-    return doc.querySelectorAll(selectors.join(',')).length;
-  } catch {
-    let count = 0;
-    for (const selector of selectors) {
-      try {
-        count += doc.querySelectorAll(selector).length;
-      } catch {
-        // Ignore invalid selector in fallback mode.
-      }
-    }
-    return count;
-  }
-}
-
-export function collectCosmeticMatches(
+function collectCosmeticMatches(
   doc: Document,
   selectors: readonly string[],
 ): { count: number; details: CosmeticBlockDetail[] } {
@@ -208,7 +190,7 @@ export function createCosmeticController(
 
 export interface ContentRuntimeAdapter {
   id: string;
-  sendMessage: (message: RuntimeMessage) => Promise<unknown>;
+  sendMessage: (message: ContentToBackgroundMessage) => Promise<unknown>;
   onMessage: {
     addListener: (listener: (message: unknown, sender: { id?: string }) => void) => void;
   };
@@ -222,7 +204,7 @@ export function bindContentRuntime(
   let hasReceivedPushState = false;
 
   const controller = createCosmeticController(doc, getHref, (count, details) => {
-    const msg: RuntimeMessage = { type: 'REPORT_COSMETIC_COUNT', count, details };
+    const msg: ContentToBackgroundMessage = { type: 'REPORT_COSMETIC_COUNT', count, details };
     try {
       void runtime.sendMessage(msg).catch(() => undefined);
     } catch {
@@ -237,15 +219,15 @@ export function bindContentRuntime(
     if (
       message &&
       typeof message === 'object' &&
-      (message as RuntimeMessage).type === 'APPLY_CONTENT_STATE' &&
+      (message as Partial<BackgroundToContentMessage>).type === 'APPLY_CONTENT_STATE' &&
       typeof (message as { shouldHide?: unknown }).shouldHide === 'boolean'
     ) {
       hasReceivedPushState = true;
-      controller.applyState((message as { shouldHide: boolean }).shouldHide);
+      controller.applyState((message as BackgroundToContentMessage).shouldHide);
     }
   });
 
-  const initMessage: RuntimeMessage = { type: 'GET_CONTENT_STATE' };
+  const initMessage: ContentToBackgroundMessage = { type: 'GET_CONTENT_STATE' };
   let initPromise: Promise<void> = Promise.resolve();
   try {
     initPromise = (runtime.sendMessage(initMessage) as Promise<ContentStateResponse | undefined>)

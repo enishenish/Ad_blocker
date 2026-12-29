@@ -11,6 +11,7 @@ import {
 } from '../shared/domain.js';
 import { SETTINGS_KEY } from '../shared/storage.js';
 import {
+  BackgroundToContentMessage,
   BlockedDomainSummary,
   BlockerSettings,
   ContentStateResponse,
@@ -81,7 +82,7 @@ export interface BackgroundDeps {
   }) => Promise<chrome.declarativeNetRequest.RulesMatchedDetails>;
   getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
   queryTabs: (queryInfo: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>;
-  sendTabMessage: (tabId: number, message: RuntimeMessage) => Promise<void>;
+  sendTabMessage: (tabId: number, message: BackgroundToContentMessage) => Promise<void>;
   setBadgeText: (details: chrome.action.BadgeTextDetails) => Promise<void>;
   setBadgeBackgroundColor: (details: chrome.action.BadgeColorDetails) => Promise<void>;
 }
@@ -524,7 +525,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
         }
         const shouldHide =
           settings.enabled && !isHostAllowlisted(extractHostname(tab.url), settings.allowlist);
-        const message: RuntimeMessage = {
+        const message: BackgroundToContentMessage = {
           type: 'APPLY_CONTENT_STATE',
           shouldHide,
         };

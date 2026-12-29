@@ -89,7 +89,7 @@ adblocker/
 
 実装・変更を行った際は、以下がすべて成功することを完了条件とする。
 
-1. `npm run check` — `lint`（ESLint セキュリティルール含む）・`check:design-kit`（`design-kit-check src`）・`typecheck`・`build`・`test`（ユニット / DOM / 誤検知回帰 / ビルド成果物検証）が一括で成功すること
+1. `npm run check` — `lint`（ESLint セキュリティルール含む）・`check:design-kit`（`design-kit-check src`）・`typecheck`・`check:dead-code`（`knip`）・`build`・`test`（ユニット / DOM / 誤検知回帰 / ビルド成果物検証）が一括で成功すること
 2. `npm run test:e2e` — Playwright による実 Chromium 拡張 E2E テストがパスすること（`dist/content.js` に `import ` 文が含まれないこと、かつ `dist/rules/ad_rules.json` が有効な JSON ルール配列であることも自動検証済み）
 
 ## ドキュメント索引

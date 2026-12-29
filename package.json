@@ -12,7 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "check": "npm run lint && npm run check:design-kit && npm run typecheck && npm run build && npm test"
+    "check": "npm run lint && npm run check:design-kit && npm run typecheck && npm run check:dead-code && npm run build && npm test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

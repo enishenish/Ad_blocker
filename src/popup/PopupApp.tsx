@@ -23,8 +23,6 @@ import {
   isErrorResponse,
 } from '../shared/ui.js';
 
-export { getRequestedTabId };
-
 export interface PopupAppProps {
   search?: string;
 }

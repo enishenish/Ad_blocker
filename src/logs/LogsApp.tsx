@@ -25,8 +25,6 @@ import {
   isErrorResponse,
 } from '../shared/ui.js';
 
-export { getRequestedTabId };
-
 export interface LogsAppProps {
   search?: string;
 }

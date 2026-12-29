@@ -39,7 +39,7 @@ export const BLOCK_RESOURCE_TYPES: readonly DnrResourceType[] = [
   'other',
 ];
 
-export const GLOBAL_AD_DOMAINS: readonly string[] = [
+const GLOBAL_AD_DOMAINS: readonly string[] = [
   'doubleclick.net',
   'googlesyndication.com',
   'googleadservices.com',
@@ -77,7 +77,7 @@ export const GLOBAL_AD_DOMAINS: readonly string[] = [
   'applovin.com',
 ];
 
-export const JAPAN_AD_DOMAINS: readonly string[] = [
+const JAPAN_AD_DOMAINS: readonly string[] = [
   'yads.c.yimg.jp',
   'yads.yjtag.yahoo.co.jp',
   'b92.yahoo.co.jp',
@@ -120,7 +120,7 @@ export const JAPAN_AD_DOMAINS: readonly string[] = [
   'adjust-net.jp',
 ];
 
-export const TRACKER_DOMAINS: readonly string[] = [
+const TRACKER_DOMAINS: readonly string[] = [
   'google-analytics.com',
   'analytics.google.com',
   'pixel.facebook.com',
@@ -152,7 +152,7 @@ export const TRACKER_DOMAINS: readonly string[] = [
   'tr.snapchat.com',
 ];
 
-export const AD_URL_FILTERS: readonly string[] = [
+const AD_URL_FILTERS: readonly string[] = [
   '||s.yimg.jp/images/listing/',
   '/pagead/js/adsbygoogle.js',
 ];
