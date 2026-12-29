@@ -318,7 +318,9 @@ export function PopupApp({ search = '' }: PopupAppProps) {
       <section className="stats-grid">
         <Panel density="compact" className="popup-panel stat-panel">
           <div className="stat-panel-body">
-            <span className="card-label">このページ</span>
+            <div className="stat-header">
+              <span className="card-label">このページ</span>
+            </div>
             <Bracket className="stat-bracket">
               <strong className="stat-value" id="page-blocked-total">
                 {pageTotal.toLocaleString('ja-JP')}

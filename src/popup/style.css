@@ -170,6 +170,11 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1);
+  min-height: 1.75rem;
+}
+
+.stat-header .card-label {
+  white-space: nowrap;
 }
 
 .stat-bracket {
@@ -205,6 +210,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+  min-height: 1.75rem;
 }
 
 .blocked-preview-list {
@@ -299,10 +305,14 @@ body {
 }
 
 .compact-btn {
-  min-height: 1.875rem;
-  padding: 2px var(--space-2);
+  min-height: 2rem;
+  padding: var(--space-1) var(--space-3);
   font-size: 0.75rem;
+  line-height: 1.25;
+  white-space: nowrap;
   flex-shrink: 0;
+  --cut-control-start: var(--cut-field);
+  --cut-control-end: var(--cut-panel);
 }
 
 .theme-btn {
@@ -310,20 +320,26 @@ body {
 }
 
 .link-btn {
-  min-height: 1.5rem;
-  padding: 0 var(--space-1);
+  min-height: 1.75rem;
+  padding: var(--space-1) var(--space-3);
   font-size: 0.75rem;
+  line-height: 1.25;
+  white-space: nowrap;
   color: var(--color-text-muted);
   flex-shrink: 0;
+  --cut-control-start: var(--cut-field);
+  --cut-control-end: var(--cut-panel);
 }
 
 .remove-btn {
-  min-height: 1.5rem;
-  min-width: 1.5rem;
-  padding: 0 var(--space-1);
+  min-height: 1.75rem;
+  min-width: 1.75rem;
+  padding: var(--space-1) var(--space-2);
   font-size: var(--text-small);
   line-height: 1;
   flex-shrink: 0;
+  --cut-control-start: var(--cut-field);
+  --cut-control-end: var(--cut-panel);
 }
 
 .empty-message {
