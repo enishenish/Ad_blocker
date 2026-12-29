@@ -72,6 +72,21 @@ test.describe('Simple AdBlocker Chrome MV3 E2E', () => {
       serviceWorker = await context.waitForEvent('serviceworker');
     }
     extensionId = new URL(serviceWorker.url()).host;
+
+    await expect
+      .poll(
+        () =>
+          serviceWorker.evaluate(() => {
+            const hasTabs = chrome.tabs.onUpdated.hasListeners();
+            const hasRuntime = chrome.runtime.onMessage.hasListeners();
+            const hasDnr =
+              !chrome.declarativeNetRequest.onRuleMatchedDebug ||
+              chrome.declarativeNetRequest.onRuleMatchedDebug.hasListeners();
+            return hasTabs && hasRuntime && hasDnr;
+          }),
+        { timeout: 10000 },
+      )
+      .toBe(true);
   });
 
   test.afterAll(async () => {

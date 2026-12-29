@@ -78,7 +78,7 @@ export interface BackgroundDeps {
   setExtensionActionOptions: (options: { displayActionCountAsBadgeText: boolean }) => Promise<void>;
   getMatchedRules?: (details: {
     tabId: number;
-    minTimeStamp: number;
+    minTimeStamp?: number;
   }) => Promise<chrome.declarativeNetRequest.RulesMatchedDetails>;
   getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
   queryTabs: (queryInfo: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>;
@@ -109,6 +109,18 @@ function createEmptyTabStats(
     networkLogs: [],
     cosmeticDetails: [],
   };
+}
+
+function createInitialOrNextTabStats(
+  tabId: number,
+  hostname: string | null,
+  existing: TabStats | null,
+  documentId?: string,
+): TabStats {
+  if (existing) {
+    return createEmptyTabStats(tabId, hostname, existing.generation + 1, documentId);
+  }
+  return createEmptyTabStats(tabId, hostname, 0, documentId, 0);
 }
 
 function summarizeTopBlockedDomains(
@@ -449,7 +461,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
       }
       return existing;
     }
-    const fresh = createEmptyTabStats(tabId, hostname, 0, documentId);
+    const fresh = createInitialOrNextTabStats(tabId, hostname, existing, documentId);
     await deps.setTabStats(fresh);
     return fresh;
   }
@@ -695,10 +707,11 @@ export function createBackgroundController(deps: BackgroundDeps) {
     }
 
     try {
-      const matched = await deps.getMatchedRules({
-        tabId,
-        minTimeStamp: stats.navigationTime,
-      });
+      const matched = await deps.getMatchedRules(
+        stats.generation > 0 && stats.navigationTime > 0
+          ? { tabId, minTimeStamp: stats.navigationTime }
+          : { tabId },
+      );
       const staticMatches = matched.rulesMatchedInfo.filter(
         (info) => info.rule.rulesetId === STATIC_RULESET_ID,
       );
@@ -1251,7 +1264,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
         }
         const existing = await deps.getTabStats(tabId);
         if (!existing) {
-          await deps.setTabStats(createEmptyTabStats(tabId, reportedHost, 0, senderDocId));
+          await deps.setTabStats(createInitialOrNextTabStats(tabId, reportedHost, null, senderDocId));
           return;
         }
         if (existing.documentId && existing.documentId !== senderDocId) {
@@ -1313,7 +1326,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
       const current =
         existing && (existing.hostname === reportedHost || reportedHost === null)
           ? existing
-          : createEmptyTabStats(tabId, reportedHost, 0, senderDocId);
+          : createInitialOrNextTabStats(tabId, reportedHost, existing, senderDocId);
       const updated: TabStats = {
         ...current,
         ...(senderDocId && !current.documentId ? { documentId: senderDocId } : {}),

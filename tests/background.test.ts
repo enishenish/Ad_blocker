@@ -1391,4 +1391,59 @@ describe('background controller security and concurrency', () => {
       targetHostname: 'b.example',
     });
   });
+
+  it('recovers cold-start matched rules when generation is 0 and filters by minTimeStamp after navigation or host change', async () => {
+    const { controller, deps, tabs, getTabStatsSync } = createHarness();
+    const earlyTimeStamp = Date.now() - 25;
+    const getMatchedRulesSpy = vi.fn(
+      async (details: { tabId: number; minTimeStamp?: number }) => ({
+        rulesMatchedInfo:
+          details.minTimeStamp === undefined || earlyTimeStamp >= details.minTimeStamp
+            ? [{ rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID }, tabId: 1, timeStamp: earlyTimeStamp }]
+            : [],
+      }),
+    );
+    deps.getMatchedRules = getMatchedRulesSpy;
+
+    // 1. Cold start (no observed tabs.onUpdated yet): generation === 0 and navigationTime === 0
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-cold' },
+    );
+    expect(getTabStatsSync(1)?.generation).toBe(0);
+    expect(getTabStatsSync(1)?.navigationTime).toBe(0);
+
+    const coldLogs = (await controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    expect(getMatchedRulesSpy).toHaveBeenCalledWith({ tabId: 1 });
+    expect(coldLogs.networkBlocked).toBe(1);
+    expect(coldLogs.networkLogs[0].ruleLabel).toBe('doubleclick.net');
+
+    // 2. Observed navigation (generation >= 1): minTimeStamp filters out pre-navigation match
+    await controller.handleTabUpdated(1, 'https://news.example.com/page-2', false, true);
+    const navLogs = (await controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    const navCall = getMatchedRulesSpy.mock.lastCall?.[0];
+    expect(navCall).toEqual({ tabId: 1, minTimeStamp: expect.any(Number) });
+    expect(navCall?.minTimeStamp).toBeGreaterThan(earlyTimeStamp);
+    expect(navLogs.networkBlocked).toBe(0);
+    expect(navLogs.networkLogs).toHaveLength(0);
+
+    // 3. Host change without handleTabUpdated: generation increments and filters out prior-host match
+    tabs[0] = makeTab(1, 'https://other.example.com/page');
+    const hostChangeLogs = (await controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    expect(getTabStatsSync(1)?.generation).toBe(2);
+    const hostChangeCall = getMatchedRulesSpy.mock.lastCall?.[0];
+    expect(hostChangeCall).toEqual({ tabId: 1, minTimeStamp: expect.any(Number) });
+    expect(hostChangeCall?.minTimeStamp).toBeGreaterThan(earlyTimeStamp);
+    expect(hostChangeLogs.networkBlocked).toBe(0);
+    expect(hostChangeLogs.networkLogs).toHaveLength(0);
+  });
 });
