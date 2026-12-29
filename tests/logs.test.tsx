@@ -1,10 +1,17 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LogsApp } from '../src/logs/LogsApp.js';
 import { THEME_STORAGE_KEY } from '../src/shared/theme.js';
 import type { PopupToBackgroundMessage, TabBlockLogsState } from '../src/shared/types.js';
+import { createDeferred } from './helpers/deferred.js';
+import {
+  renderIntoDocument,
+  resetUiTestEnvironment,
+  setInputValue,
+  setSelectValue,
+  unmountUi,
+} from './helpers/renderUi.js';
 
 const tab7State: TabBlockLogsState = {
   enabled: true,
@@ -72,51 +79,16 @@ const tab9State: TabBlockLogsState = {
   cosmeticDetails: [],
 };
 
-let container: HTMLDivElement | null = null;
-let root: Root | null = null;
-
-async function renderLogs(search = ''): Promise<void> {
-  if (root) {
-    await act(async () => {
-      root?.unmount();
-    });
-  }
-  document.body.innerHTML = '';
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
-  await act(async () => {
-    root?.render(<LogsApp search={search} />);
-  });
-}
-
-function setSelectValue(el: HTMLSelectElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-  setter?.call(el, value);
-  el.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function setInputValue(el: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-  setter?.call(el, value);
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-}
+const renderLogs = (search = ''): Promise<void> =>
+  renderIntoDocument(<LogsApp search={search} />);
 
 describe('blocked logs detail page', () => {
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    window.localStorage.clear();
-    delete document.documentElement.dataset.theme;
+    resetUiTestEnvironment();
   });
 
   afterEach(async () => {
-    if (root) {
-      await act(async () => {
-        root?.unmount();
-      });
-      root = null;
-    }
-    container = null;
+    await unmountUi();
     vi.unstubAllGlobals();
   });
 
@@ -223,7 +195,7 @@ describe('blocked logs detail page', () => {
 
     // Tab switch failure must clear old logs so searching afterwards never re-displays them
     let shouldFailTab9 = true;
-    let resolveSlowTab7!: (val: TabBlockLogsState) => void;
+    const slowTab7 = createDeferred<TabBlockLogsState>();
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: vi.fn(async (msg: PopupToBackgroundMessage) => {
@@ -261,9 +233,7 @@ describe('blocked logs detail page', () => {
       runtime: {
         sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
           if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 7) {
-            return new Promise<TabBlockLogsState>((resolve) => {
-              resolveSlowTab7 = resolve;
-            });
+            return slowTab7.promise;
           }
           return Promise.resolve(tab9State);
         }),
@@ -283,19 +253,17 @@ describe('blocked logs detail page', () => {
       expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
     });
     await act(async () => {
-      resolveSlowTab7(tab7State);
+      slowTab7.resolve(tab7State);
     });
     expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
 
     // Loading state while switching tabs clears heading and counters immediately
-    let resolveTab9Pending!: (val: TabBlockLogsState) => void;
+    const tab9Pending = createDeferred<TabBlockLogsState>();
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
           if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 9) {
-            return new Promise<TabBlockLogsState>((resolve) => {
-              resolveTab9Pending = resolve;
-            });
+            return tab9Pending.promise;
           }
           return Promise.resolve(tab7State);
         }),
@@ -313,7 +281,7 @@ describe('blocked logs detail page', () => {
     expect(document.getElementById('log-status-badge')?.textContent).toContain('読み込み中...');
 
     await act(async () => {
-      resolveTab9Pending(tab9State);
+      tab9Pending.resolve(tab9State);
     });
     await vi.waitFor(() => {
       expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');

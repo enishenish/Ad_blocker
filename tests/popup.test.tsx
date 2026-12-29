@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PopupApp } from '../src/popup/PopupApp.js';
 import { THEME_STORAGE_KEY } from '../src/shared/theme.js';
 import type { PopupState, PopupToBackgroundMessage } from '../src/shared/types.js';
+import { createDeferred } from './helpers/deferred.js';
+import {
+  renderIntoDocument,
+  resetUiTestEnvironment,
+  unmountUi,
+} from './helpers/renderUi.js';
 
 function createState(overrides?: Partial<PopupState>): PopupState {
   return {
@@ -27,39 +32,16 @@ function createState(overrides?: Partial<PopupState>): PopupState {
   };
 }
 
-let container: HTMLDivElement | null = null;
-let root: Root | null = null;
-
-async function renderPopup(search = ''): Promise<void> {
-  if (root) {
-    await act(async () => {
-      root?.unmount();
-    });
-  }
-  document.body.innerHTML = '';
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
-  await act(async () => {
-    root?.render(<PopupApp search={search} />);
-  });
-}
+const renderPopup = (search = ''): Promise<void> =>
+  renderIntoDocument(<PopupApp search={search} />);
 
 describe('popup UI', () => {
   beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    window.localStorage.clear();
-    delete document.documentElement.dataset.theme;
+    resetUiTestEnvironment();
   });
 
   afterEach(async () => {
-    if (root) {
-      await act(async () => {
-        root?.unmount();
-      });
-      root = null;
-    }
-    container = null;
+    await unmountUi();
     vi.unstubAllGlobals();
   });
 
@@ -224,8 +206,8 @@ describe('popup UI', () => {
   });
 
   it('disables competing controls while mutating and keeps reload banner on subsequent reset', async () => {
-    let resolveGlobalOff!: (val: PopupState) => void;
-    let resolveReset!: (val: PopupState) => void;
+    const globalOff = createDeferred<PopupState>();
+    const reset = createDeferred<PopupState>();
     const stateAfterOff = createState({
       enabled: false,
       allowlist: ['example.com'],
@@ -246,14 +228,10 @@ describe('popup UI', () => {
             );
           }
           if (msg.type === 'SET_GLOBAL_ENABLED') {
-            return new Promise<PopupState>((resolve) => {
-              resolveGlobalOff = resolve;
-            });
+            return globalOff.promise;
           }
           if (msg.type === 'RESET_TOTAL_COUNT') {
-            return new Promise<PopupState>((resolve) => {
-              resolveReset = resolve;
-            });
+            return reset.promise;
           }
           return Promise.resolve(createState());
         }),
@@ -278,7 +256,7 @@ describe('popup UI', () => {
     expect(removeBtn.disabled).toBe(true);
 
     await act(async () => {
-      resolveGlobalOff(stateAfterOff);
+      globalOff.resolve(stateAfterOff);
     });
     await vi.waitFor(() => {
       expect(document.getElementById('status-badge')?.textContent).toContain('停止中');
@@ -292,7 +270,7 @@ describe('popup UI', () => {
     });
     expect(resetBtn.disabled).toBe(true);
     await act(async () => {
-      resolveReset({ ...stateAfterOff, totalBlockedCount: 0 });
+      reset.resolve({ ...stateAfterOff, totalBlockedCount: 0 });
     });
     await vi.waitFor(() => {
       expect(document.getElementById('total-blocked-count')?.textContent).toBe('0');
@@ -364,8 +342,8 @@ describe('popup UI', () => {
   });
 
   it('disables open-logs button during initial load and in-flight mutation, then opens logs with current tabId', async () => {
-    let resolveInitial!: (val: PopupState) => void;
-    let resolveGlobalOff!: (val: PopupState) => void;
+    const initial = createDeferred<PopupState>();
+    const globalOff = createDeferred<PopupState>();
     const tabsCreate = vi.fn(async () => undefined);
     const baseState = createState({
       enabled: true,
@@ -377,14 +355,10 @@ describe('popup UI', () => {
       runtime: {
         sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
           if (msg.type === 'GET_POPUP_STATE') {
-            return new Promise<PopupState>((resolve) => {
-              resolveInitial = resolve;
-            });
+            return initial.promise;
           }
           if (msg.type === 'SET_GLOBAL_ENABLED') {
-            return new Promise<PopupState>((resolve) => {
-              resolveGlobalOff = resolve;
-            });
+            return globalOff.promise;
           }
           return Promise.resolve(baseState);
         }),
@@ -402,7 +376,7 @@ describe('popup UI', () => {
     expect(tabsCreate).not.toHaveBeenCalled();
 
     await act(async () => {
-      resolveInitial(baseState);
+      initial.resolve(baseState);
     });
     await vi.waitFor(() => {
       expect(openLogsBtn.disabled).toBe(false);
@@ -419,7 +393,7 @@ describe('popup UI', () => {
     expect(tabsCreate).not.toHaveBeenCalled();
 
     await act(async () => {
-      resolveGlobalOff({ ...baseState, enabled: false });
+      globalOff.resolve({ ...baseState, enabled: false });
     });
     await vi.waitFor(() => {
       expect(openLogsBtn.disabled).toBe(false);
