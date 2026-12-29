@@ -401,6 +401,7 @@ export function PopupApp({ search = '' }: PopupAppProps) {
               type="button"
               appearance="quiet"
               className="link-btn"
+              disabled={controlsDisabled}
               onClick={handleOpenLogs}
             >
               詳細ログを開く
@@ -458,7 +459,10 @@ export function PopupApp({ search = '' }: PopupAppProps) {
               {allowlist.length}
             </Bracket>
           </div>
-          <ul className="allowlist-items" id="allowlist-items">
+          <ul
+            className={`allowlist-items${allowlist.length === 0 ? ' hidden' : ''}`}
+            id="allowlist-items"
+          >
             {allowlist.map((domain) => (
               <li key={domain} className="allowlist-item">
                 <span className="allowlist-domain" title={domain}>

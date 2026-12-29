@@ -362,4 +362,76 @@ describe('popup UI', () => {
     }
     expect((document.getElementById('reload-btn') as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('disables open-logs button during initial load and in-flight mutation, then opens logs with current tabId', async () => {
+    let resolveInitial!: (val: PopupState) => void;
+    let resolveGlobalOff!: (val: PopupState) => void;
+    const tabsCreate = vi.fn(async () => undefined);
+    const baseState = createState({
+      enabled: true,
+      allowlist: [],
+      currentTab: { ...createState().currentTab, tabId: 7, allowlisted: false },
+    });
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
+          if (msg.type === 'GET_POPUP_STATE') {
+            return new Promise<PopupState>((resolve) => {
+              resolveInitial = resolve;
+            });
+          }
+          if (msg.type === 'SET_GLOBAL_ENABLED') {
+            return new Promise<PopupState>((resolve) => {
+              resolveGlobalOff = resolve;
+            });
+          }
+          return Promise.resolve(baseState);
+        }),
+        getURL: (p: string) => `chrome-extension://ext-id-123/${p}`,
+      },
+      tabs: { reload: vi.fn(async () => undefined), create: tabsCreate },
+    });
+
+    await renderPopup('?tabId=7');
+    const openLogsBtn = document.getElementById('open-logs-btn') as HTMLButtonElement;
+    expect(openLogsBtn.disabled).toBe(true);
+    await act(async () => {
+      openLogsBtn.click();
+    });
+    expect(tabsCreate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveInitial(baseState);
+    });
+    await vi.waitFor(() => {
+      expect(openLogsBtn.disabled).toBe(false);
+    });
+
+    // Trigger global OFF mutation and verify open-logs button is disabled while saving
+    await act(async () => {
+      (document.getElementById('global-toggle') as HTMLInputElement).click();
+    });
+    expect(openLogsBtn.disabled).toBe(true);
+    await act(async () => {
+      openLogsBtn.click();
+    });
+    expect(tabsCreate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveGlobalOff({ ...baseState, enabled: false });
+    });
+    await vi.waitFor(() => {
+      expect(openLogsBtn.disabled).toBe(false);
+    });
+
+    await act(async () => {
+      openLogsBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(tabsCreate).toHaveBeenCalledWith({
+        url: 'chrome-extension://ext-id-123/logs/index.html?tabId=7',
+      });
+    });
+  });
 });
