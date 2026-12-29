@@ -1445,5 +1445,70 @@ describe('background controller security and concurrency', () => {
     expect(hostChangeCall?.minTimeStamp).toBeGreaterThan(earlyTimeStamp);
     expect(hostChangeLogs.networkBlocked).toBe(0);
     expect(hostChangeLogs.networkLogs).toHaveLength(0);
+
+    // 4. Missed tabs.onUpdated across host change where B's GET_CONTENT_STATE arrives BEFORE log fetch
+    const hostReset = createHarness({ tabs: [makeTab(1, 'https://a.example/page')] });
+    const hostATimeStamp = Date.now() - 25;
+    const hostResetMatchedSpy = vi.fn(
+      async (details: { tabId: number; minTimeStamp?: number }) => ({
+        rulesMatchedInfo:
+          details.minTimeStamp === undefined || hostATimeStamp >= details.minTimeStamp
+            ? [{ rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID }, tabId: 1, timeStamp: hostATimeStamp }]
+            : [],
+      }),
+    );
+    hostReset.deps.getMatchedRules = hostResetMatchedSpy;
+
+    await hostReset.controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { id: EXT_ID, frameId: 0, url: 'https://a.example/page', tab: hostReset.tabs[0], documentId: 'doc-a' },
+    );
+    await hostReset.controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/a.js',
+      resourceType: 'script',
+      timeStamp: hostATimeStamp,
+      documentId: 'doc-a',
+      frameId: 0,
+    });
+    expect(hostReset.getTabStatsSync(1)?.networkBlocked).toBe(1);
+    expect(hostReset.getTabStatsSync(1)?.networkLogs).toHaveLength(1);
+
+    // Navigate to host B without emitting handleTabUpdated
+    hostReset.tabs[0] = makeTab(1, 'https://b.example/page');
+    await hostReset.controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { id: EXT_ID, frameId: 0, url: 'https://b.example/page', tab: hostReset.tabs[0], documentId: 'doc-b' },
+    );
+    const resetStats = hostReset.getTabStatsSync(1);
+    expect(resetStats?.hostname).toBe('b.example');
+    expect(resetStats?.documentId).toBe('doc-b');
+    expect(resetStats?.generation).toBe(1);
+    expect(resetStats?.navigationTime).toBeGreaterThan(hostATimeStamp);
+    expect(resetStats?.networkBlocked).toBe(0);
+    expect(resetStats?.networkLogs).toHaveLength(0);
+
+    const hostBLogs = (await hostReset.controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    const hostBCall = hostResetMatchedSpy.mock.lastCall?.[0];
+    expect(hostBCall).toEqual({ tabId: 1, minTimeStamp: expect.any(Number) });
+    expect(hostBCall?.minTimeStamp).toBeGreaterThan(hostATimeStamp);
+    expect(hostBLogs.networkBlocked).toBe(0);
+    expect(hostBLogs.networkLogs).toHaveLength(0);
+
+    // Stale doc-a rule match arriving after GET_CONTENT_STATE on B must be ignored
+    await hostReset.controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/stale-a.js',
+      resourceType: 'script',
+      timeStamp: hostATimeStamp,
+      documentId: 'doc-a',
+      frameId: 0,
+    });
+    expect(hostReset.getTabStatsSync(1)?.networkBlocked).toBe(0);
   });
 });

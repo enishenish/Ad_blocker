@@ -1267,6 +1267,15 @@ export function createBackgroundController(deps: BackgroundDeps) {
           await deps.setTabStats(createInitialOrNextTabStats(tabId, reportedHost, null, senderDocId));
           return;
         }
+        if (existing.hostname !== reportedHost) {
+          if (existing.documentId && existing.documentId !== senderDocId) {
+            addRetiredDocumentId(existing.documentId);
+          }
+          await deps.setTabStats(
+            createInitialOrNextTabStats(tabId, reportedHost, existing, senderDocId),
+          );
+          return;
+        }
         if (existing.documentId && existing.documentId !== senderDocId) {
           addRetiredDocumentId(existing.documentId);
           await deps.setTabStats({
