@@ -45,11 +45,17 @@ export interface MatchedRuleEvent {
   frameId?: number;
 }
 
+interface PendingNetworkBucket {
+  isTopLevel: boolean;
+  docId?: string;
+  resetGen: number;
+  count: number;
+}
+
 interface PendingNetworkBatch {
   tabId: number;
   epoch: number;
-  totalCount: number;
-  countsByResetGen: Map<number, number>;
+  buckets: Map<string, PendingNetworkBucket>;
   latestEvents: MatchedRuleEvent[];
 }
 
@@ -89,13 +95,14 @@ function createEmptyTabStats(
   hostname: string | null,
   generation: number,
   documentId?: string,
+  navigationTime = Date.now(),
 ): TabStats {
   return {
     tabId,
     hostname,
     networkBlocked: 0,
     cosmeticHidden: 0,
-    navigationTime: Date.now(),
+    navigationTime,
     generation,
     ...(documentId ? { documentId } : {}),
     networkLogs: [],
@@ -496,10 +503,8 @@ export function createBackgroundController(deps: BackgroundDeps) {
       dnrSyncStateHydrated = true;
       if (persistedFailed || actualMismatch) {
         dnrSyncFailed = true;
-        const recovered = await syncDnrWithRetry(settings);
-        if (recovered) {
-          await broadcastContentState(settings);
-        }
+        await syncDnrWithRetry(settings);
+        await broadcastContentState(settings);
       }
     });
   }
@@ -532,11 +537,11 @@ export function createBackgroundController(deps: BackgroundDeps) {
     );
   }
 
-  function updateSettingsAndSync(
+  async function updateSettingsAndSync(
     updater: (current: BlockerSettings) => BlockerSettings,
     options?: { syncFallbackBadge?: boolean; tabId?: number; incognito?: boolean },
   ): Promise<PopupState> {
-    return enqueueSettingsUpdate(async () => {
+    await enqueueSettingsUpdate(async () => {
       const current = await deps.getSettings();
       const saved = await deps.saveSettings(updater(current));
       await syncDnrWithRetry(saved);
@@ -544,8 +549,8 @@ export function createBackgroundController(deps: BackgroundDeps) {
         await syncFallbackBadgeOption(saved.enabled);
       }
       await broadcastContentState(saved);
-      return buildPopupState(options?.tabId, options?.incognito ?? false);
     });
+    return buildPopupState(options?.tabId, options?.incognito ?? false);
   }
 
   function buildNetworkLogEntry(
@@ -824,14 +829,23 @@ export function createBackgroundController(deps: BackgroundDeps) {
       batch = {
         tabId,
         epoch,
-        totalCount: 0,
-        countsByResetGen: new Map<number, number>(),
+        buckets: new Map<string, PendingNetworkBucket>(),
         latestEvents: [],
       };
       pendingNetworkBatches.set(key, batch);
     }
-    batch.totalCount += 1;
-    batch.countsByResetGen.set(resetGen, (batch.countsByResetGen.get(resetGen) ?? 0) + 1);
+    const bucketKey = `${isTopLevel ? `top:${event.documentId ?? ''}` : 'sub'}:${resetGen}`;
+    const existingBucket = batch.buckets.get(bucketKey);
+    if (existingBucket) {
+      existingBucket.count += 1;
+    } else {
+      batch.buckets.set(bucketKey, {
+        isTopLevel,
+        ...(event.documentId ? { docId: event.documentId } : {}),
+        resetGen,
+        count: 1,
+      });
+    }
     batch.latestEvents.push(event);
     if (batch.latestEvents.length > MAX_NETWORK_LOGS_PER_TAB) {
       batch.latestEvents.shift();
@@ -846,13 +860,14 @@ export function createBackgroundController(deps: BackgroundDeps) {
       pendingNetworkFlushPromises.delete(key);
       const drained = pendingNetworkBatches.get(key);
       pendingNetworkBatches.delete(key);
-      if (!drained || drained.totalCount === 0 || closedTabs.has(tabId)) {
+      if (!drained || drained.buckets.size === 0 || closedTabs.has(tabId)) {
         return;
       }
       if (getTabEpoch(tabId) !== drained.epoch) {
         return;
       }
 
+      await ensureDnrSyncStateHydrated();
       const [settings, tab] = await Promise.all([deps.getSettings(), deps.getTab(tabId)]);
       if (!tab || tab.incognito || !isSupportedPageUrl(tab.url)) {
         return;
@@ -864,30 +879,26 @@ export function createBackgroundController(deps: BackgroundDeps) {
       const hostname = extractHostname(tab.url);
       const current = await getOrCreateTabStats(tabId, hostname);
 
-      let staleTopLevelDropped = 0;
-      const acceptedEvents: MatchedRuleEvent[] = [];
-      for (const candidate of drained.latestEvents) {
-        const candidateTopLevel = candidate.frameId === undefined || candidate.frameId === 0;
-        if (candidateTopLevel && isStaleDocument(tabId, candidate.documentId, current.documentId)) {
-          staleTopLevelDropped += 1;
+      let acceptedTotal = 0;
+      for (const bucket of drained.buckets.values()) {
+        if (bucket.isTopLevel && isStaleDocument(tabId, bucket.docId, current.documentId)) {
           continue;
         }
-        acceptedEvents.push(candidate);
+        acceptedTotal += bucket.count;
+        scheduleTotalCountFlush(bucket.resetGen, bucket.count);
       }
 
-      const acceptedTotal = Math.max(0, drained.totalCount - staleTopLevelDropped);
       if (acceptedTotal === 0) {
         return;
       }
 
-      let remainingToDrop = staleTopLevelDropped;
-      for (const [gen, genCount] of drained.countsByResetGen.entries()) {
-        if (remainingToDrop >= genCount) {
-          remainingToDrop -= genCount;
+      const acceptedEvents: MatchedRuleEvent[] = [];
+      for (const candidate of drained.latestEvents) {
+        const candidateTopLevel = candidate.frameId === undefined || candidate.frameId === 0;
+        if (candidateTopLevel && isStaleDocument(tabId, candidate.documentId, current.documentId)) {
           continue;
         }
-        scheduleTotalCountFlush(gen, genCount - remainingToDrop);
-        remainingToDrop = 0;
+        acceptedEvents.push(candidate);
       }
 
       const newEntries = acceptedEvents.map((ev) =>
@@ -929,6 +940,10 @@ export function createBackgroundController(deps: BackgroundDeps) {
         }
         const settings = await deps.getSettings();
         if (incognito || !isSupportedPageUrl(url)) {
+          const existing = await deps.getTabStats(tabId);
+          if (existing?.documentId) {
+            addRetiredDocumentId(existing.documentId);
+          }
           retireActiveDocument(tabId);
           await deps.deleteTabStats(tabId);
           await updateBadgeForTab(tabId, url, settings, null, incognito);
@@ -939,6 +954,9 @@ export function createBackgroundController(deps: BackgroundDeps) {
         if (existing && existing.hostname === hostname) {
           await updateBadgeForTab(tabId, url, settings, existing, false);
           return;
+        }
+        if (existing?.documentId) {
+          addRetiredDocumentId(existing.documentId);
         }
         retireActiveDocument(tabId);
         const nextGeneration = (existing?.generation ?? 0) + 1;
@@ -953,10 +971,15 @@ export function createBackgroundController(deps: BackgroundDeps) {
     clearTabPendingBatches(tabId);
     retireActiveDocument(tabId);
     const epoch = bumpTabEpoch(tabId);
+    const navigationTime = Date.now();
     return enqueueTabUpdate(tabId, async () => {
       await ensureDnrSyncStateHydrated();
       if (closedTabs.has(tabId) || getTabEpoch(tabId) !== epoch) {
         return;
+      }
+      const existing = await deps.getTabStats(tabId);
+      if (existing?.documentId) {
+        addRetiredDocumentId(existing.documentId);
       }
       const settings = await deps.getSettings();
       if (incognito || !isSupportedPageUrl(url)) {
@@ -964,10 +987,9 @@ export function createBackgroundController(deps: BackgroundDeps) {
         await updateBadgeForTab(tabId, url, settings, null, incognito);
         return;
       }
-      const existing = await deps.getTabStats(tabId);
       const nextGeneration = (existing?.generation ?? 0) + 1;
       const hostname = extractHostname(url);
-      const fresh = createEmptyTabStats(tabId, hostname, nextGeneration);
+      const fresh = createEmptyTabStats(tabId, hostname, nextGeneration, undefined, navigationTime);
       await deps.setTabStats(fresh);
       await updateBadgeForTab(tabId, url, settings, fresh, false);
     });
@@ -996,6 +1018,10 @@ export function createBackgroundController(deps: BackgroundDeps) {
     clearTabPendingBatches(tabId);
     retireActiveDocument(tabId);
     return enqueueTabUpdate(tabId, async () => {
+      const existing = await deps.getTabStats(tabId);
+      if (existing?.documentId) {
+        addRetiredDocumentId(existing.documentId);
+      }
       await deps.deleteTabStats(tabId);
     }).finally(() => {
       tabEpochs.delete(tabId);
@@ -1098,6 +1124,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
           if (closedTabs.has(tabId) || getTabEpoch(tabId) !== expectedEpoch) {
             return;
           }
+          await ensureDnrSyncStateHydrated();
           const [settings, liveTab] = await Promise.all([deps.getSettings(), deps.getTab(tabId)]);
           if (!liveTab || liveTab.incognito || !isSupportedPageUrl(liveTab.url)) {
             return;

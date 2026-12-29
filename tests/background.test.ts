@@ -700,6 +700,8 @@ describe('background controller security and concurrency', () => {
     const { controller, deps, getTotalBlockedSync } = createHarness({
       totalBlockedCount: 10,
     });
+    // Hydrate up front so subsequent buildPopupState calls queue flushes synchronously
+    await controller.initialize();
 
     let enteredFirstWrite!: () => void;
     const firstWriteEntered = new Promise<void>((resolve) => {
@@ -728,8 +730,9 @@ describe('background controller security and concurrency', () => {
     });
     const flush1 = controller.handleRuntimeMessage({ type: 'GET_POPUP_STATE' }, POPUP_SENDER);
     await firstWriteEntered;
-    // Queue a second pre-reset flush while flush1 is paused
+    // Queue a second pre-reset flush while flush1 is paused (already hydrated -> queues immediately)
     const flush2 = controller.handleRuntimeMessage({ type: 'GET_POPUP_STATE' }, POPUP_SENDER);
+    await Promise.resolve();
     const resetPromise = controller.handleRuntimeMessage({ type: 'RESET_TOTAL_COUNT' }, POPUP_SENDER);
     // Post-reset event arriving while reset is waiting must survive as 1 (not 0)
     await controller.handleRuleMatched({
@@ -747,6 +750,170 @@ describe('background controller security and concurrency', () => {
     )) as PopupState;
     expect(finalState.totalBlockedCount).toBe(1);
     expect(getTotalBlockedSync()).toBe(1);
+  });
+
+  it('avoids settings/tab queue deadlock during SW wake-up concurrent save and tab update', async () => {
+    const { recreateController, getSettingsSync } = createHarness();
+
+    let enteredSave!: () => void;
+    const saveEntered = new Promise<void>((resolve) => {
+      enteredSave = resolve;
+    });
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    let currentSettings: BlockerSettings = { enabled: true, allowlist: [] };
+    const freshController = recreateController({
+      getSettings: vi.fn(async () => ({ ...currentSettings, allowlist: [...currentSettings.allowlist] })),
+      saveSettings: vi.fn(async (next) => {
+        if (next.enabled === false) {
+          enteredSave();
+          await saveGate;
+        }
+        currentSettings = { enabled: next.enabled, allowlist: [...next.allowlist].sort() };
+        return currentSettings;
+      }),
+    });
+
+    const firstSave = freshController.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 1 },
+      POPUP_SENDER,
+    );
+    await saveEntered;
+
+    const tabUpdate = freshController.handleTabUpdated(1, 'https://news.example.com/new', false, true);
+    const contentGet = freshController.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-wake' },
+    );
+    const secondSave = freshController.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: true, tabId: 1 },
+      POPUP_SENDER,
+    );
+
+    releaseSave();
+    const results = await Promise.all([firstSave, tabUpdate, contentGet, secondSave]);
+    expect((results[3] as PopupState).enabled).toBe(true);
+    expect(currentSettings.enabled).toBe(true);
+    void getSettingsSync;
+  });
+
+  it('hydrates DNR failure state on first REPORT_COSMETIC_COUNT and retires persisted docId on SW restart', async () => {
+    const { controller, recreateController, getTabStatsSync } = createHarness();
+
+    // Populate tab 1 with doc-1 before simulated SW restart
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    expect(getTabStatsSync(1)?.documentId).toBe('doc-1');
+
+    // Restart with DNR failing -> first event is REPORT_COSMETIC_COUNT -> badge must be '!'
+    const badgeFail = vi.fn(async () => undefined);
+    const restartedFail = recreateController({
+      getDnrSyncFailed: vi.fn(async () => true),
+      syncDnrRules: vi.fn(async () => {
+        throw new Error('DNR_STILL_FAIL');
+      }),
+      setBadgeText: badgeFail,
+    });
+    await restartedFail.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 2 },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    expect(badgeFail).toHaveBeenCalledWith({ tabId: 1, text: '!' });
+    const logsState = (await restartedFail.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    expect(logsState.dnrSyncFailed).toBe(true);
+
+    // Same-host navigation after SW restart must retire persisted doc-1 even before GET_CONTENT_STATE
+    await restartedFail.handleTabUpdated(1, 'https://news.example.com/next', false, true);
+    await restartedFail.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/old.js',
+      resourceType: 'script',
+      documentId: 'doc-1',
+      frameId: 0,
+    });
+    await restartedFail.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/new.js',
+      resourceType: 'script',
+      documentId: 'doc-2',
+      frameId: 0,
+    });
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(1);
+  });
+
+  it('buckets mixed stale/valid and reset-crossing bursts accurately (Low L3)', async () => {
+    const { controller, recreateController, getTabStatsSync } = createHarness();
+
+    // Active doc is doc-2; doc-1 is retired
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    await controller.handleTabUpdated(1, 'https://news.example.com/article-2', false, true);
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-2' },
+    );
+
+    const mixedBurst: Promise<void>[] = [];
+    for (let i = 0; i < 15; i += 1) {
+      mixedBurst.push(
+        controller.handleRuleMatched({
+          tabId: 1,
+          ruleId: 1,
+          url: `https://doubleclick.net/stale-${i}.js`,
+          resourceType: 'script',
+          documentId: 'doc-1',
+          frameId: 0,
+        }),
+      );
+    }
+    for (let i = 0; i < 100; i += 1) {
+      mixedBurst.push(
+        controller.handleRuleMatched({
+          tabId: 1,
+          ruleId: 1,
+          url: `https://doubleclick.net/valid-${i}.js`,
+          resourceType: 'script',
+          documentId: 'doc-2',
+          frameId: 0,
+        }),
+      );
+    }
+    await Promise.all(mixedBurst);
+
+    const popup = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(100);
+    expect(popup.totalBlockedCount).toBe(100);
+
+    // SW restart with doc-2 persisted -> 1 stale doc-1 event queued right after reset must leave total at 0
+    const restarted = recreateController();
+    await restarted.handleRuntimeMessage({ type: 'RESET_TOTAL_COUNT' }, POPUP_SENDER);
+    await restarted.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/stale-after-reset.js',
+      resourceType: 'script',
+      documentId: 'doc-1',
+      frameId: 0,
+    });
+    const afterStale = (await restarted.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(afterStale.totalBlockedCount).toBe(0);
   });
 
   it('separates total count resets by generation (I1) and supports fallback badge', async () => {
