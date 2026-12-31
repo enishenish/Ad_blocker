@@ -62,10 +62,6 @@
   min-width: 180px;
 }
 
-.select {
-  font-size: var(--text-small);
-}
-
 .control-btn {
   flex-shrink: 0;
 }

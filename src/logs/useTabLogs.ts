@@ -164,7 +164,6 @@ export function useTabLogs(search: string) {
 
   return {
     openTabs,
-    hasSelectedTabOption,
     activeSelectValue: hasSelectedTabOption ? String(selectedTabId) : '',
     categoryFilter,
     setCategoryFilter,

@@ -6,10 +6,10 @@ import { THEME_STORAGE_KEY } from '../src/shared/theme.js';
 import type { PopupToBackgroundMessage, TabBlockLogsState } from '../src/shared/types.js';
 import { createDeferred } from './helpers/deferred.js';
 import {
+  chooseSelectOption,
   renderIntoDocument,
   resetUiTestEnvironment,
   setInputValue,
-  setSelectValue,
   unmountUi,
 } from './helpers/renderUi.js';
 
@@ -119,17 +119,13 @@ describe('blocked logs detail page', () => {
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('light');
 
-    const categoryFilter = document.getElementById('category-filter') as HTMLSelectElement;
-    await act(async () => {
-      setSelectValue(categoryFilter, 'tracker');
-    });
+    const categoryFilter = document.getElementById('category-filter') as HTMLButtonElement;
+    await chooseSelectOption(categoryFilter, 'トラッカー');
     expect(document.querySelectorAll('#network-log-list tr')).toHaveLength(1);
     expect(document.getElementById('network-log-list')?.textContent).toContain('google-analytics.com');
     expect(document.getElementById('cosmetic-section')?.classList.contains('hidden')).toBe(true);
 
-    await act(async () => {
-      setSelectValue(categoryFilter, 'cosmetic');
-    });
+    await chooseSelectOption(categoryFilter, '広告枠非表示');
     expect(document.getElementById('network-section')?.classList.contains('hidden')).toBe(true);
     expect(document.getElementById('cosmetic-section')?.classList.contains('hidden')).toBe(false);
 
@@ -139,15 +135,13 @@ describe('blocked logs detail page', () => {
     });
     expect(document.querySelectorAll('#cosmetic-detail-list li')).toHaveLength(1);
 
+    await chooseSelectOption(categoryFilter, 'すべて');
     await act(async () => {
-      setSelectValue(categoryFilter, 'all');
       setInputValue(searchInput, '');
     });
 
-    const tabSelect = document.getElementById('tab-select') as HTMLSelectElement;
-    await act(async () => {
-      setSelectValue(tabSelect, '9');
-    });
+    const tabSelect = document.getElementById('tab-select') as HTMLButtonElement;
+    await chooseSelectOption(tabSelect, 'blog.example.jp (1件)');
 
     await vi.waitFor(() => {
       expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
@@ -213,10 +207,8 @@ describe('blocked logs detail page', () => {
     await renderLogs('?tabId=7');
     expect(document.querySelectorAll('#network-log-list tr')).toHaveLength(2);
 
-    const tabSelect = document.getElementById('tab-select') as HTMLSelectElement;
-    await act(async () => {
-      setSelectValue(tabSelect, '9');
-    });
+    const tabSelect = document.getElementById('tab-select') as HTMLButtonElement;
+    await chooseSelectOption(tabSelect, 'blog.example.jp (1件)');
     await vi.waitFor(() => {
       expect(document.getElementById('log-status-badge')?.textContent).toContain('通信エラー');
     });
@@ -229,11 +221,13 @@ describe('blocked logs detail page', () => {
 
     // Out-of-order response discarding: slow tab 7 response arriving after fast tab 9 must be ignored
     shouldFailTab9 = false;
+    let tab7Calls = 0;
     vi.stubGlobal('chrome', {
       runtime: {
         sendMessage: vi.fn((msg: PopupToBackgroundMessage) => {
           if (msg.type === 'GET_TAB_BLOCK_LOGS' && msg.tabId === 7) {
-            return slowTab7.promise;
+            tab7Calls += 1;
+            return tab7Calls === 1 ? Promise.resolve(tab7State) : slowTab7.promise;
           }
           return Promise.resolve(tab9State);
         }),
@@ -241,13 +235,12 @@ describe('blocked logs detail page', () => {
     });
 
     await renderLogs('?tabId=7');
-    const refreshSelect = document.getElementById('tab-select') as HTMLSelectElement;
-    const opt9 = document.createElement('option');
-    opt9.value = '9';
-    refreshSelect.appendChild(opt9);
+    expect(document.getElementById('log-domain')?.textContent).toBe('news.example.com');
     await act(async () => {
-      setSelectValue(refreshSelect, '9');
+      (document.getElementById('refresh-btn') as HTMLButtonElement).click();
     });
+    const refreshSelect = document.getElementById('tab-select') as HTMLButtonElement;
+    await chooseSelectOption(refreshSelect, 'blog.example.jp (1件)');
 
     await vi.waitFor(() => {
       expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
@@ -272,10 +265,8 @@ describe('blocked logs detail page', () => {
 
     await renderLogs('?tabId=7');
     expect(document.getElementById('log-domain')?.textContent).toBe('news.example.com');
-    const pendingSelect = document.getElementById('tab-select') as HTMLSelectElement;
-    await act(async () => {
-      setSelectValue(pendingSelect, '9');
-    });
+    const pendingSelect = document.getElementById('tab-select') as HTMLButtonElement;
+    await chooseSelectOption(pendingSelect, 'blog.example.jp (1件)');
     expect(document.getElementById('log-domain')?.textContent).toBe('-');
     expect(document.getElementById('log-total-count')?.textContent).toBe('0');
     expect(document.getElementById('log-status-badge')?.textContent).toContain('読み込み中...');
@@ -330,14 +321,12 @@ describe('blocked logs detail page', () => {
     await vi.waitFor(() => {
       expect(document.getElementById('log-domain')?.textContent).toBe('対象外のページ');
     });
-    const tabSelect = document.getElementById('tab-select') as HTMLSelectElement;
-    expect(tabSelect.value).toBe('');
+    const tabSelect = document.getElementById('tab-select') as HTMLButtonElement;
+    expect(tabSelect.textContent).toContain('対象タブを選択してください');
     expect(window.location.search).toBe('');
 
     // Selecting the sole remaining tab must work cleanly and update URL
-    await act(async () => {
-      setSelectValue(tabSelect, '9');
-    });
+    await chooseSelectOption(tabSelect, 'blog.example.jp (1件)');
     await vi.waitFor(() => {
       expect(document.getElementById('log-domain')?.textContent).toBe('blog.example.jp');
     });

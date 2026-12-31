@@ -1,5 +1,5 @@
-import { Bracket, Button, ControlFrame, Field, Panel, Status } from 'design-kit';
-import type { StatusTone } from 'design-kit';
+import { Bracket, Button, Field, Panel, Select, Status } from 'design-kit';
+import type { SelectOption, StatusTone } from 'design-kit';
 import type {
   CosmeticBlockDetail,
   NetworkBlockLogEntry,
@@ -25,9 +25,17 @@ function formatTime(timestamp: number): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+const CATEGORY_FILTER_OPTIONS: readonly SelectOption[] = [
+  { value: 'all', label: 'すべて' },
+  { value: 'global_ad', label: '海外広告' },
+  { value: 'japan_ad', label: '日本広告' },
+  { value: 'tracker', label: 'トラッカー' },
+  { value: 'url_filter', label: 'URLフィルタ' },
+  { value: 'cosmetic', label: '広告枠非表示' },
+];
+
 interface LogsHeaderProps {
   openTabs: readonly OpenTabOption[];
-  hasSelectedTabOption: boolean;
   activeSelectValue: string;
   theme: 'dark' | 'light';
   onTabChange: (value: string) => void;
@@ -37,7 +45,6 @@ interface LogsHeaderProps {
 
 function LogsHeader({
   openTabs,
-  hasSelectedTabOption,
   activeSelectValue,
   theme,
   onTabChange,
@@ -56,38 +63,26 @@ function LogsHeader({
         </div>
 
         <div className="header-controls">
-          <label className="control-group" htmlFor="tab-select">
-            <span className="control-label">対象タブ</span>
-            <ControlFrame className="select-frame">
-              <select
-                id="tab-select"
-                className="select"
-                value={activeSelectValue}
-                disabled={openTabs.length === 0}
-                onChange={(e) => onTabChange(e.target.value)}
-              >
-                {openTabs.length === 0 ? (
-                  <option value="">表示可能なタブがありません</option>
-                ) : (
-                  <>
-                    {!hasSelectedTabOption && (
-                      <option value="" disabled>
-                        対象タブを選択してください
-                      </option>
-                    )}
-                    {openTabs.map((tab) => {
-                      const labelHost = tab.hostname || tab.title;
-                      return (
-                        <option key={tab.tabId} value={String(tab.tabId)} title={tab.title}>
-                          {`${labelHost} (${tab.blockedTotal}件)`}
-                        </option>
-                      );
-                    })}
-                  </>
-                )}
-              </select>
-            </ControlFrame>
-          </label>
+          <div className="control-group">
+            <label id="tab-select-label" htmlFor="tab-select" className="control-label">
+              対象タブ
+            </label>
+            <Select
+              id="tab-select"
+              aria-labelledby="tab-select-label"
+              className="select-frame"
+              disabled={openTabs.length === 0}
+              placeholder={
+                openTabs.length === 0 ? '表示可能なタブがありません' : '対象タブを選択してください'
+              }
+              options={openTabs.map((tab) => ({
+                value: String(tab.tabId),
+                label: `${tab.hostname || tab.title} (${tab.blockedTotal}件)`,
+              }))}
+              value={activeSelectValue}
+              onChange={onTabChange}
+            />
+          </div>
           <Button
             id="refresh-btn"
             type="button"
@@ -196,24 +191,19 @@ function LogsFilterBar({
   return (
     <Panel as="section" density="compact" className="filter-panel">
       <div className="filter-bar">
-        <label className="control-group" htmlFor="category-filter">
-          <span className="control-label">カテゴリ</span>
-          <ControlFrame className="select-frame">
-            <select
-              id="category-filter"
-              className="select"
-              value={categoryFilter}
-              onChange={(e) => onCategoryChange(e.target.value)}
-            >
-              <option value="all">すべて</option>
-              <option value="global_ad">海外広告</option>
-              <option value="japan_ad">日本広告</option>
-              <option value="tracker">トラッカー</option>
-              <option value="url_filter">URLフィルタ</option>
-              <option value="cosmetic">広告枠非表示</option>
-            </select>
-          </ControlFrame>
-        </label>
+        <div className="control-group">
+          <label id="category-filter-label" htmlFor="category-filter" className="control-label">
+            カテゴリ
+          </label>
+          <Select
+            id="category-filter"
+            aria-labelledby="category-filter-label"
+            className="select-frame"
+            options={CATEGORY_FILTER_OPTIONS}
+            value={categoryFilter}
+            onChange={onCategoryChange}
+          />
+        </div>
         <div className="search-group">
           <Field
             id="search-input"
@@ -335,7 +325,6 @@ export function LogsApp({ search = '' }: LogsAppProps) {
     <main className="logs-page">
       <LogsHeader
         openTabs={logs.openTabs}
-        hasSelectedTabOption={logs.hasSelectedTabOption}
         activeSelectValue={logs.activeSelectValue}
         theme={theme}
         onTabChange={logs.handleTabChange}

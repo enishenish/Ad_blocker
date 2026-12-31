@@ -175,11 +175,17 @@ test.describe('Simple AdBlocker Chrome MV3 E2E', () => {
     await expect(logsPage.locator('#cosmetic-detail-list')).toContainText('div[id^="div-gpt-ad"]');
     await expect(logsPage.locator('#cosmetic-detail-list')).toContainText('.ad-banner');
 
-    await logsPage.locator('#category-filter').selectOption('cosmetic');
+    await logsPage.locator('#category-filter').click();
+    await logsPage
+      .locator('#category-filter-listbox [role="option"]', { hasText: '広告枠非表示' })
+      .click();
     await expect(logsPage.locator('#network-section')).toBeHidden();
     await expect(logsPage.locator('#cosmetic-section')).toBeVisible();
 
-    await logsPage.locator('#category-filter').selectOption('all');
+    await logsPage.locator('#category-filter').click();
+    await logsPage
+      .locator('#category-filter-listbox [role="option"]', { hasText: 'すべて' })
+      .click();
     await logsPage.locator('#search-input').fill('doubleclick');
     await expect(logsPage.locator('#network-log-list')).toContainText('doubleclick.net');
     await expect(logsPage.locator('#cosmetic-detail-list li')).toHaveCount(0);
