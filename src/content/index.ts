@@ -145,19 +145,29 @@ export function createCosmeticController(
     });
   }
 
-  function applyState(shouldHide: boolean): void {
+  function applyState(shouldHide: boolean, options?: { forceReport?: boolean }): void {
     isCurrentlyActive = shouldHide;
+    const forceReport = Boolean(options?.forceReport);
 
     if (!shouldHide) {
+      const shouldEmitZero = lastReportedCount > 0 || forceReport;
       stopObserver();
       removeCosmeticStyle();
       reinjectionCount = 0;
-      if (lastReportedCount > 0) {
+      if (forceReport) {
+        lastReportedSignature = '';
+        lastReportedCount = -1;
+      }
+      if (shouldEmitZero) {
         emitCount(0, []);
       }
       return;
     }
 
+    if (forceReport) {
+      lastReportedSignature = '';
+      lastReportedCount = -1;
+    }
     reinjectionCount = 0;
     const hostname = extractHostname(getHref());
     const selectors = getCosmeticSelectorsForHost(hostname);
@@ -200,8 +210,11 @@ export function bindContentRuntime(
   doc: Document,
   runtime: ContentRuntimeAdapter,
   getHref: () => string,
+  win: Pick<Window, 'addEventListener'> | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined,
 ) {
-  let hasReceivedPushState = false;
+  let pushEpoch = 0;
 
   const controller = createCosmeticController(doc, getHref, (count, details) => {
     const msg: ContentToBackgroundMessage = { type: 'REPORT_COSMETIC_COUNT', count, details };
@@ -230,26 +243,49 @@ export function bindContentRuntime(
       ) {
         return;
       }
-      hasReceivedPushState = true;
+      pushEpoch += 1;
       controller.applyState((message as BackgroundToContentMessage).shouldHide);
     }
   });
 
-  const initMessage: ContentToBackgroundMessage = { type: 'GET_CONTENT_STATE' };
-  let initPromise: Promise<void> = Promise.resolve();
-  try {
-    initPromise = (runtime.sendMessage(initMessage) as Promise<ContentStateResponse | undefined>)
-      .then((response) => {
-        if (hasReceivedPushState) {
-          return;
-        }
-        if (response && typeof response.shouldHide === 'boolean') {
-          controller.applyState(response.shouldHide);
-        }
-      })
-      .catch(() => undefined);
-  } catch {
-    // Ignore when extension context is unavailable.
+  function requestContentState(options?: { forceReport?: boolean }): Promise<void> {
+    const capturedPushEpoch = pushEpoch;
+    const stateMessage: ContentToBackgroundMessage = { type: 'GET_CONTENT_STATE' };
+    try {
+      return (runtime.sendMessage(stateMessage) as Promise<ContentStateResponse | undefined>)
+        .then((response) => {
+          if (pushEpoch !== capturedPushEpoch) {
+            return;
+          }
+          if (response && typeof response.shouldHide === 'boolean') {
+            controller.applyState(response.shouldHide, options);
+          }
+        })
+        .catch(() => undefined);
+    } catch {
+      // Ignore when extension context is unavailable.
+      return Promise.resolve();
+    }
+  }
+
+  const initPromise = requestContentState();
+
+  if ((doc as Document & { prerendering?: boolean }).prerendering) {
+    doc.addEventListener(
+      'prerenderingchange',
+      () => {
+        void requestContentState({ forceReport: true });
+      },
+      { once: true },
+    );
+  }
+
+  if (win) {
+    win.addEventListener('pageshow', (event: Event) => {
+      if ((event as PageTransitionEvent).persisted) {
+        void requestContentState({ forceReport: true });
+      }
+    });
   }
 
   return { controller, initPromise };

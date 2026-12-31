@@ -35,6 +35,8 @@ const COSMETIC_RATE_LIMIT_WINDOW_MS = 5000;
 const MAX_RESOURCE_TYPE_LEN = 32;
 const MAX_RULE_LABEL_LEN = 128;
 const MAX_RETIRED_DOCUMENT_IDS = 500;
+const DEFAULT_BROADCAST_TIMEOUT_MS = 1000;
+const FALLBACK_MATCH_DEDUP_WINDOW_MS = 2000;
 
 export interface MatchedRuleEvent {
   tabId: number;
@@ -83,8 +85,9 @@ export interface BackgroundDeps {
   getTab: (tabId: number) => Promise<chrome.tabs.Tab | null>;
   queryTabs: (queryInfo: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>;
   sendTabMessage: (tabId: number, message: BackgroundToContentMessage) => Promise<void>;
-  setBadgeText: (details: chrome.action.BadgeTextDetails) => Promise<void>;
+  setBadgeText: (details: { tabId?: number; text?: string | null }) => Promise<void>;
   setBadgeBackgroundColor: (details: chrome.action.BadgeColorDetails) => Promise<void>;
+  broadcastTimeoutMs?: number;
 }
 
 function isValidOptionalTabId(value: unknown): value is number | undefined {
@@ -267,6 +270,7 @@ function parseChangedSettingsKey(change: unknown): string | null {
 }
 
 export function createBackgroundController(deps: BackgroundDeps) {
+  const broadcastTimeoutMs = deps.broadcastTimeoutMs ?? DEFAULT_BROADCAST_TIMEOUT_MS;
   let totalResetGeneration = 0;
   const pendingDeltasByGen = new Map<number, number>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -282,6 +286,11 @@ export function createBackgroundController(deps: BackgroundDeps) {
   let logSeq = 0;
   const tabQueues = new Map<number, Promise<unknown>>();
   const tabEpochs = new Map<number, number>();
+  const tabActiveHostnames = new Map<number, string>();
+  const tabFallbackMatches = new Map<
+    number,
+    { generation: number; entries: Array<{ ruleId: number; timeStamp: number }> }
+  >();
   const closedTabs = new Set<number>();
   const cosmeticReportTimestamps = new Map<number, number[]>();
   const tabActiveDocumentIds = new Map<number, string>();
@@ -447,11 +456,93 @@ export function createBackgroundController(deps: BackgroundDeps) {
     await flushPromise;
   }
 
+  function getPendingNetworkCount(tabId: number): number {
+    const batch = pendingNetworkBatches.get(batchKey(tabId, getTabEpoch(tabId)));
+    if (!batch) {
+      return 0;
+    }
+    let total = 0;
+    for (const bucket of batch.buckets.values()) {
+      total += bucket.count;
+    }
+    return total;
+  }
+
+  function recordFallbackMatches(
+    tabId: number,
+    generation: number,
+    matches: readonly chrome.declarativeNetRequest.MatchedRuleInfo[],
+  ): void {
+    if (matches.length === 0) {
+      return;
+    }
+    const existing = tabFallbackMatches.get(tabId);
+    const entries = existing && existing.generation === generation ? [...existing.entries] : [];
+    for (const match of matches) {
+      entries.push({ ruleId: match.rule.ruleId, timeStamp: match.timeStamp });
+    }
+    if (entries.length > MAX_NETWORK_LOGS_PER_TAB) {
+      entries.splice(0, entries.length - MAX_NETWORK_LOGS_PER_TAB);
+    }
+    tabFallbackMatches.set(tabId, { generation, entries });
+  }
+
+  function consumeFallbackMatch(
+    tabId: number,
+    generation: number,
+    ruleId: number,
+    timeStamp: number,
+  ): boolean {
+    const record = tabFallbackMatches.get(tabId);
+    if (!record) {
+      return false;
+    }
+    if (record.generation !== generation) {
+      tabFallbackMatches.delete(tabId);
+      return false;
+    }
+    const index = record.entries.findIndex(
+      (entry) =>
+        entry.ruleId === ruleId &&
+        Math.abs(timeStamp - entry.timeStamp) <= FALLBACK_MATCH_DEDUP_WINDOW_MS,
+    );
+    if (index === -1) {
+      return false;
+    }
+    record.entries.splice(index, 1);
+    if (record.entries.length === 0) {
+      tabFallbackMatches.delete(tabId);
+    }
+    return true;
+  }
+
+  function stripMatchedRulePlaceholders(
+    logs: readonly NetworkBlockLogEntry[],
+    countToStrip: number,
+  ): NetworkBlockLogEntry[] {
+    if (countToStrip <= 0) {
+      return [...logs];
+    }
+    let remaining = countToStrip;
+    const result: NetworkBlockLogEntry[] = [];
+    for (const entry of logs) {
+      if (remaining > 0 && entry.source === 'matched_rules') {
+        remaining -= 1;
+        continue;
+      }
+      result.push(entry);
+    }
+    return result;
+  }
+
   async function getOrCreateTabStats(
     tabId: number,
     hostname: string | null,
     documentId?: string,
   ): Promise<TabStats> {
+    if (hostname) {
+      tabActiveHostnames.set(tabId, hostname);
+    }
     const existing = await deps.getTabStats(tabId);
     if (existing && (existing.hostname === hostname || hostname === null)) {
       if (documentId && !existing.documentId) {
@@ -461,9 +552,18 @@ export function createBackgroundController(deps: BackgroundDeps) {
       }
       return existing;
     }
+    tabFallbackMatches.delete(tabId);
     const fresh = createInitialOrNextTabStats(tabId, hostname, existing, documentId);
     await deps.setTabStats(fresh);
     return fresh;
+  }
+
+  function formatBadgeCountText(stats: TabStats | null): string {
+    const total = (stats?.networkBlocked ?? 0) + (stats?.cosmeticHidden ?? 0);
+    if (total <= 0) {
+      return '';
+    }
+    return total > 999 ? '999+' : String(total);
   }
 
   async function updateBadgeForTab(
@@ -503,8 +603,13 @@ export function createBackgroundController(deps: BackgroundDeps) {
         return;
       }
 
-      const total = (stats?.networkBlocked ?? 0) + (stats?.cosmeticHidden ?? 0);
-      const text = total > 0 ? (total > 999 ? '999+' : String(total)) : '';
+      if (!deps.hasFeedbackListener()) {
+        // Clear per-tab badge override so DNR displayActionCountAsBadgeText shows through.
+        await deps.setBadgeText({ tabId, text: null });
+        return;
+      }
+
+      const text = formatBadgeCountText(stats);
       await deps.setBadgeText({ tabId, text });
       if (text) {
         await deps.setBadgeBackgroundColor({ tabId, color: '#059669' });
@@ -591,21 +696,42 @@ export function createBackgroundController(deps: BackgroundDeps) {
     return stats;
   }
 
-  async function broadcastContentState(settings: BlockerSettings): Promise<void> {
-    const tabs = await deps.queryTabs({});
+  async function sendTabMessageWithTimeout(
+    tabId: number,
+    message: BackgroundToContentMessage,
+  ): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const sendPromise = Promise.resolve(deps.sendTabMessage(tabId, message)).then(
+        () => 'sent' as const,
+        () => 'failed' as const,
+      );
+      const timeoutPromise = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), broadcastTimeoutMs);
+      });
+      const outcome = await Promise.race([sendPromise, timeoutPromise]);
+      return outcome !== 'timeout';
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  }
 
-    await Promise.all(
+  async function broadcastContentState(settings: BlockerSettings): Promise<boolean> {
+    const tabs = await deps.queryTabs({});
+    const outcomes = await Promise.all(
       tabs.map(async (tab) => {
         if (tab.id === undefined) {
-          return;
+          return true;
         }
         await refreshTabBadge(tab, settings);
         if (tab.incognito || !isSupportedPageUrl(tab.url)) {
-          return;
+          return true;
         }
         const targetHostname = extractHostname(tab.url);
         if (!targetHostname) {
-          return;
+          return true;
         }
         const shouldHide =
           settings.enabled && !isHostAllowlisted(targetHostname, settings.allowlist);
@@ -614,13 +740,10 @@ export function createBackgroundController(deps: BackgroundDeps) {
           shouldHide,
           targetHostname,
         };
-        try {
-          await deps.sendTabMessage(tab.id, message);
-        } catch {
-          // Content script may not be injected yet (e.g. discarded tab).
-        }
+        return sendTabMessageWithTimeout(tab.id, message);
       }),
     );
+    return outcomes.every(Boolean);
   }
 
   async function applySettingsRuntime(
@@ -630,7 +753,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
     const settingsKey = serializeSettingsKey(settings);
     const dnrOk = await syncDnrWithRetry(settings);
     await syncFallbackBadgeIfNeeded(settings.enabled, options.syncFallbackBadge);
-    await broadcastContentState(settings);
+    const broadcastOk = await broadcastContentState(settings);
     if (!dnrOk) {
       lastSyncedDnrKey = null;
       lastSyncedBroadcastKey = null;
@@ -638,7 +761,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
     }
     if (externalChangeEpoch === options.startExternalEpoch) {
       lastSyncedDnrKey = settingsKey;
-      lastSyncedBroadcastKey = settingsKey;
+      lastSyncedBroadcastKey = broadcastOk ? settingsKey : null;
     }
   }
 
@@ -719,16 +842,29 @@ export function createBackgroundController(deps: BackgroundDeps) {
         return stats;
       }
 
+      const hasFeedback = deps.hasFeedbackListener();
+      const pendingCount = hasFeedback ? getPendingNetworkCount(tabId) : 0;
       let changed = false;
       let nextBlocked = stats.networkBlocked;
       let nextLogs = stats.networkLogs;
 
-      if (staticMatches.length > nextBlocked) {
+      if (staticMatches.length > nextBlocked + pendingCount) {
+        const delta = staticMatches.length - nextBlocked;
         nextBlocked = staticMatches.length;
         changed = true;
+        if (!hasFeedback) {
+          scheduleTotalCountFlush(totalResetGeneration, delta);
+        } else {
+          const sortedNewest = [...staticMatches].sort((a, b) => b.timeStamp - a.timeStamp);
+          recordFallbackMatches(tabId, stats.generation, sortedNewest.slice(0, delta));
+        }
       }
 
-      if (nextLogs.length === 0) {
+      const shouldRefreshLogs =
+        nextLogs.length === 0 ||
+        (staticMatches.length > stats.networkBlocked &&
+          nextLogs.every((entry) => entry.source === 'matched_rules'));
+      if (shouldRefreshLogs) {
         const sortedMatches = [...staticMatches].sort((a, b) => b.timeStamp - a.timeStamp);
         nextLogs = sortedMatches.slice(0, MAX_NETWORK_LOGS_PER_TAB).map((info) =>
           buildNetworkLogEntry(info.rule.ruleId, {
@@ -822,12 +958,17 @@ export function createBackgroundController(deps: BackgroundDeps) {
 
     const snapshot = await resolveTabSnapshot(targetTab, settings);
     const stats = snapshot.stats;
+    let resolvedTotalBlocked = totalBlockedCount;
+    if (!deps.hasFeedbackListener() && pendingDeltasByGen.size > 0) {
+      await flushPendingTotalCount();
+      resolvedTotalBlocked = await deps.getTotalBlockedCount();
+    }
 
     return {
       enabled: settings.enabled,
       dnrSyncFailed,
       allowlist: settings.allowlist,
-      totalBlockedCount,
+      totalBlockedCount: resolvedTotalBlocked,
       currentTab: {
         tabId: snapshot.tabId,
         hostname: snapshot.hostname,
@@ -984,9 +1125,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
       if (!skipFallback) {
         await syncFallbackBadgeIfNeeded(settings.enabled, true);
       }
-      if (!skipBroadcast) {
-        await broadcastContentState(settings);
-      }
+      const broadcastOk = skipBroadcast ? true : await broadcastContentState(settings);
       if (!dnrOk) {
         lastSyncedDnrKey = null;
         lastSyncedBroadcastKey = null;
@@ -994,7 +1133,7 @@ export function createBackgroundController(deps: BackgroundDeps) {
       }
       if (externalChangeEpoch === startExternalEpoch) {
         lastSyncedDnrKey = latestKey;
-        lastSyncedBroadcastKey = latestKey;
+        lastSyncedBroadcastKey = broadcastOk ? latestKey : null;
       }
     });
   }
@@ -1071,13 +1210,25 @@ export function createBackgroundController(deps: BackgroundDeps) {
       }),
     );
 
+    let absorbedCount = 0;
+    if (tabFallbackMatches.has(drained.tabId)) {
+      for (const ev of acceptedEvents) {
+        const ts =
+          typeof ev.timeStamp === 'number' && Number.isFinite(ev.timeStamp)
+            ? ev.timeStamp
+            : Date.now();
+        if (consumeFallbackMatch(drained.tabId, current.generation, ev.ruleId, ts)) {
+          absorbedCount += 1;
+        }
+      }
+    }
+    const netDelta = Math.max(0, acceptedTotal - absorbedCount);
+    const baseLogs = stripMatchedRulePlaceholders(current.networkLogs, absorbedCount);
+
     const updated: TabStats = {
       ...current,
-      networkBlocked: current.networkBlocked + acceptedTotal,
-      networkLogs: [...newEntries.reverse(), ...current.networkLogs].slice(
-        0,
-        MAX_NETWORK_LOGS_PER_TAB,
-      ),
+      networkBlocked: current.networkBlocked + netDelta,
+      networkLogs: [...newEntries.reverse(), ...baseLogs].slice(0, MAX_NETWORK_LOGS_PER_TAB),
     };
     await deps.setTabStats(updated);
     await updateBadgeForTab(drained.tabId, tab.url, settings, updated, false);
@@ -1131,70 +1282,77 @@ export function createBackgroundController(deps: BackgroundDeps) {
     return drainPromise;
   }
 
+  function resetTabForNavigation(
+    tabId: number,
+    existing: TabStats | null,
+    nextHostname: string | null,
+    navigationTime: number,
+  ): TabStats {
+    if (existing?.documentId) {
+      addRetiredDocumentId(existing.documentId);
+      if (tabActiveDocumentIds.get(tabId) === existing.documentId) {
+        tabActiveDocumentIds.delete(tabId);
+      }
+    }
+    tabFallbackMatches.delete(tabId);
+    const nextGeneration = (existing?.generation ?? 0) + 1;
+    return createEmptyTabStats(tabId, nextHostname, nextGeneration, undefined, navigationTime);
+  }
+
   function handleTabUpdated(
     tabId: number,
     url: string,
     incognito = false,
     isNavigation = true,
   ): Promise<void> {
-    if (!isNavigation) {
-      return enqueueTabUpdate(tabId, async () => {
-        await ensureDnrSyncStateHydrated();
-        if (closedTabs.has(tabId)) {
-          return;
-        }
-        const settings = await deps.getSettings();
-        if (incognito || !isSupportedPageUrl(url)) {
-          const existing = await deps.getTabStats(tabId);
-          if (existing?.documentId) {
-            addRetiredDocumentId(existing.documentId);
-          }
-          retireActiveDocument(tabId);
-          await deps.deleteTabStats(tabId);
-          await updateBadgeForTab(tabId, url, settings, null, incognito);
-          return;
-        }
-        const hostname = extractHostname(url);
-        const existing = await deps.getTabStats(tabId);
-        if (existing && existing.hostname === hostname) {
-          await updateBadgeForTab(tabId, url, settings, existing, false);
-          return;
-        }
-        if (existing?.documentId) {
-          addRetiredDocumentId(existing.documentId);
-        }
-        retireActiveDocument(tabId);
-        const nextGeneration = (existing?.generation ?? 0) + 1;
-        const fresh = createEmptyTabStats(tabId, hostname, nextGeneration);
-        await deps.setTabStats(fresh);
-        await updateBadgeForTab(tabId, url, settings, fresh, false);
-      });
+    const supported = !incognito && isSupportedPageUrl(url);
+    const nextHostname = supported ? extractHostname(url) : null;
+    const knownHostname = tabActiveHostnames.get(tabId);
+    const isCrossHostOrUnsupported =
+      !supported || (knownHostname !== undefined && nextHostname !== knownHostname);
+
+    if (supported) {
+      closedTabs.delete(tabId);
+    }
+    if (isNavigation && isCrossHostOrUnsupported) {
+      cosmeticReportTimestamps.delete(tabId);
+      clearTabPendingBatches(tabId);
+      retireActiveDocument(tabId);
+      tabFallbackMatches.delete(tabId);
+      bumpTabEpoch(tabId);
     }
 
-    closedTabs.delete(tabId);
-    cosmeticReportTimestamps.delete(tabId);
-    clearTabPendingBatches(tabId);
-    retireActiveDocument(tabId);
-    const epoch = bumpTabEpoch(tabId);
+    const expectedEpoch = getTabEpoch(tabId);
     const navigationTime = Date.now();
     return enqueueTabUpdate(tabId, async () => {
       await ensureDnrSyncStateHydrated();
-      if (closedTabs.has(tabId) || getTabEpoch(tabId) !== epoch) {
+      if (closedTabs.has(tabId) || getTabEpoch(tabId) !== expectedEpoch) {
         return;
       }
       const existing = await deps.getTabStats(tabId);
-      if (existing?.documentId) {
-        addRetiredDocumentId(existing.documentId);
-      }
       const settings = await deps.getSettings();
-      if (incognito || !isSupportedPageUrl(url)) {
+      if (!supported) {
+        if (existing?.documentId) {
+          addRetiredDocumentId(existing.documentId);
+          if (tabActiveDocumentIds.get(tabId) === existing.documentId) {
+            tabActiveDocumentIds.delete(tabId);
+          }
+        }
+        tabActiveHostnames.delete(tabId);
+        tabFallbackMatches.delete(tabId);
         await deps.deleteTabStats(tabId);
         await updateBadgeForTab(tabId, url, settings, null, incognito);
         return;
       }
-      const nextGeneration = (existing?.generation ?? 0) + 1;
-      const hostname = extractHostname(url);
-      const fresh = createEmptyTabStats(tabId, hostname, nextGeneration, undefined, navigationTime);
+      if (nextHostname) {
+        tabActiveHostnames.set(tabId, nextHostname);
+      }
+      // Preserve stats/documentId on same-host tabs.onUpdated because Chrome emits status='loading' for SPA pushState.
+      if (existing && existing.hostname === nextHostname) {
+        await updateBadgeForTab(tabId, url, settings, existing, false);
+        return;
+      }
+      const fresh = resetTabForNavigation(tabId, existing, nextHostname, navigationTime);
       await deps.setTabStats(fresh);
       await updateBadgeForTab(tabId, url, settings, fresh, false);
     });
@@ -1222,6 +1380,8 @@ export function createBackgroundController(deps: BackgroundDeps) {
     cosmeticReportTimestamps.delete(tabId);
     clearTabPendingBatches(tabId);
     retireActiveDocument(tabId);
+    tabActiveHostnames.delete(tabId);
+    tabFallbackMatches.delete(tabId);
     return enqueueTabUpdate(tabId, async () => {
       const existing = await deps.getTabStats(tabId);
       if (existing?.documentId) {
@@ -1253,6 +1413,8 @@ export function createBackgroundController(deps: BackgroundDeps) {
     const reportedHost = extractHostname(sender.tab.url);
     const senderDocId = extractDocumentId(sender.documentId);
     if (senderDocId) {
+      // Allow bfcache-restored top-level documents to become active again.
+      retiredDocumentIds.delete(senderDocId);
       const prevDoc = tabActiveDocumentIds.get(tabId);
       if (prevDoc && prevDoc !== senderDocId) {
         addRetiredDocumentId(prevDoc);
@@ -1262,30 +1424,31 @@ export function createBackgroundController(deps: BackgroundDeps) {
         if (closedTabs.has(tabId)) {
           return;
         }
+        // Re-assert active/revived documentId inside the queue in case an earlier queued onUpdated retired it.
+        retiredDocumentIds.delete(senderDocId);
+        tabActiveDocumentIds.set(tabId, senderDocId);
+        if (reportedHost) {
+          tabActiveHostnames.set(tabId, reportedHost);
+        }
         const existing = await deps.getTabStats(tabId);
         if (!existing) {
           await deps.setTabStats(createInitialOrNextTabStats(tabId, reportedHost, null, senderDocId));
           return;
         }
-        if (existing.hostname !== reportedHost) {
+        const isHostChanged = existing.hostname !== reportedHost;
+        const isDocChanged = Boolean(existing.documentId && existing.documentId !== senderDocId);
+        if (isHostChanged || isDocChanged) {
           if (existing.documentId && existing.documentId !== senderDocId) {
             addRetiredDocumentId(existing.documentId);
           }
-          await deps.setTabStats(
-            createInitialOrNextTabStats(tabId, reportedHost, existing, senderDocId),
-          );
+          tabFallbackMatches.delete(tabId);
+          const fresh = createInitialOrNextTabStats(tabId, reportedHost, existing, senderDocId);
+          await deps.setTabStats(fresh);
+          const settings = await deps.getSettings();
+          await updateBadgeForTab(tabId, sender.tab.url, settings, fresh, false);
           return;
         }
-        if (existing.documentId && existing.documentId !== senderDocId) {
-          addRetiredDocumentId(existing.documentId);
-          await deps.setTabStats({
-            ...existing,
-            hostname: reportedHost,
-            documentId: senderDocId,
-            cosmeticHidden: 0,
-            cosmeticDetails: [],
-          });
-        } else if (!existing.documentId) {
+        if (!existing.documentId) {
           await deps.setTabStats({ ...existing, documentId: senderDocId });
         }
       });

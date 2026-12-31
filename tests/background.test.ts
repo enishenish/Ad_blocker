@@ -530,7 +530,12 @@ describe('background controller security and concurrency', () => {
     expect(getTabStatsSync(1)?.cosmeticHidden).toBe(3);
     expect(getTabStatsSync(1)?.documentId).toBe('doc-1');
 
-    // Same-host full navigation -> new documentId doc-2 retires doc-1
+    // SPA pushState in Chrome ALSO emits status='loading' (isNavigation=true) on the same host
+    await controller.handleTabUpdated(1, 'https://news.example.com/step-3', false, true);
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(3);
+    expect(getTabStatsSync(1)?.documentId).toBe('doc-1');
+
+    // Same-host full navigation -> new documentId doc-2 retires doc-1 and resets stats
     await controller.handleTabUpdated(1, 'https://news.example.com/article-2', false, true);
     await controller.handleRuntimeMessage(
       { type: 'GET_CONTENT_STATE' },
@@ -673,7 +678,7 @@ describe('background controller security and concurrency', () => {
         enteredFirstGetTab();
         await firstGate;
       }
-      return makeTab(1, 'https://news.example.com/page-2');
+      return makeTab(1, 'https://other.example/page-2');
     });
 
     const preNavMatch = controller.handleRuleMatched({
@@ -684,7 +689,7 @@ describe('background controller security and concurrency', () => {
       timeStamp: 20001,
     });
     await firstEntered;
-    const navPromise = controller.handleTabUpdated(1, 'https://news.example.com/page-2', false, true);
+    const navPromise = controller.handleTabUpdated(1, 'https://other.example/page-2', false, true);
     const postNavMatch = controller.handleRuleMatched({
       tabId: 1,
       ruleId: 1,
@@ -832,8 +837,12 @@ describe('background controller security and concurrency', () => {
     )) as TabBlockLogsState;
     expect(logsState.dnrSyncFailed).toBe(true);
 
-    // Same-host navigation after SW restart must retire persisted doc-1 even before GET_CONTENT_STATE
+    // Same-host full navigation after SW restart retires persisted doc-1 when doc-2 connects
     await restartedFail.handleTabUpdated(1, 'https://news.example.com/next', false, true);
+    await restartedFail.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-2' },
+    );
     await restartedFail.handleRuleMatched({
       tabId: 1,
       ruleId: 1,
@@ -1071,13 +1080,13 @@ describe('background controller security and concurrency', () => {
     expect(logsState.networkLogs[0].displayUrl).toBe('https://doubleclick.net');
     expect(logsState.cosmeticDetails).toEqual([{ selector: 'ins.adsbygoogle', count: 2 }]);
 
-    // Fallback to getMatchedRules on a fresh tab
+    // Fallback to getMatchedRules on a fresh tab (cross-host reset clears prior debug logs)
     deps.getMatchedRules = vi.fn(async () => ({
       rulesMatchedInfo: [
         { rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID }, tabId: 1, timeStamp: 12345 },
       ],
     }));
-    await controller.handleTabUpdated(1, 'https://news.example.com/article');
+    await controller.handleTabUpdated(1, 'https://fresh.example.com/article');
     const fallbackLogs = (await controller.handleRuntimeMessage(
       { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
       LOGS_SENDER,
@@ -1421,8 +1430,12 @@ describe('background controller security and concurrency', () => {
     expect(coldLogs.networkBlocked).toBe(1);
     expect(coldLogs.networkLogs[0].ruleLabel).toBe('doubleclick.net');
 
-    // 2. Observed navigation (generation >= 1): minTimeStamp filters out pre-navigation match
+    // 2. Observed same-host full navigation (new documentId doc-2 -> generation >= 1): minTimeStamp filters out pre-navigation match
     await controller.handleTabUpdated(1, 'https://news.example.com/page-2', false, true);
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-2' },
+    );
     const navLogs = (await controller.handleRuntimeMessage(
       { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
       LOGS_SENDER,
@@ -1510,5 +1523,245 @@ describe('background controller security and concurrency', () => {
       frameId: 0,
     });
     expect(hostReset.getTabStatsSync(1)?.networkBlocked).toBe(0);
+  });
+
+  it('preserves tab counts and documentId across SPA pushState loading notifications', async () => {
+    const { controller, getTabStatsSync } = createHarness();
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-spa' },
+    );
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/initial.js',
+      resourceType: 'script',
+      documentId: 'doc-spa',
+      frameId: 0,
+    });
+    await controller.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 2 },
+      { ...CONTENT_SENDER, documentId: 'doc-spa' },
+    );
+
+    // Chrome emits status='loading' (isNavigation=true) on history.pushState
+    await controller.handleTabUpdated(1, 'https://news.example.com/spa-step-2', false, true);
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/spa-ad.js',
+      resourceType: 'script',
+      documentId: 'doc-spa',
+      frameId: 0,
+    });
+    await controller.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 3 },
+      { ...CONTENT_SENDER, documentId: 'doc-spa' },
+    );
+
+    expect(getTabStatsSync(1)?.documentId).toBe('doc-spa');
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(2);
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(3);
+  });
+
+  it('times out unresponsive tabs during broadcast so settings updates never hang', async () => {
+    const tab2 = makeTab(2, 'https://other.example/page', { active: false });
+    const { deps, tabs } = createHarness({
+      settings: { enabled: true, allowlist: [] },
+      tabs: [makeTab(1, 'https://stuck.example/alert'), tab2],
+    });
+    deps.broadcastTimeoutMs = 20;
+    const deliveredToTab2: boolean[] = [];
+    deps.sendTabMessage = vi.fn((tabId, msg) => {
+      if (tabId === 1) {
+        return new Promise<void>(() => undefined);
+      }
+      deliveredToTab2.push(msg.shouldHide);
+      return Promise.resolve();
+    });
+    const controller = createBackgroundController(deps);
+    void tabs;
+
+    const offState = (await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: false, tabId: 2 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(offState.enabled).toBe(false);
+    expect(deliveredToTab2).toEqual([false]);
+
+    // Follow-up setting change must not stay blocked behind tab 1
+    const onState = (await controller.handleRuntimeMessage(
+      { type: 'SET_GLOBAL_ENABLED', enabled: true, tabId: 2 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(onState.enabled).toBe(true);
+    expect(deliveredToTab2).toEqual([false, true]);
+  });
+
+  it('supports packaged fallback mode with null badge reset, refreshed logs, and total count', async () => {
+    const { controller, deps, getTotalBlockedSync } = createHarness({
+      hasFeedbackListener: false,
+      totalBlockedCount: 0,
+    });
+    let matchCount = 1;
+    deps.getMatchedRules = vi.fn(async () => ({
+      rulesMatchedInfo: Array.from({ length: matchCount }, (_, idx) => ({
+        rule: { ruleId: idx + 1, rulesetId: STATIC_RULESET_ID },
+        tabId: 1,
+        timeStamp: 1000 + idx * 100,
+      })),
+    }));
+
+    // Badge clears per-tab override with null in protected mode so DNR badge count displays
+    await controller.handleTabActivated(1);
+    expect(deps.setBadgeText).toHaveBeenCalledWith({ tabId: 1, text: null });
+
+    const firstPopup = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(firstPopup.currentTab.networkBlocked).toBe(1);
+    expect(firstPopup.totalBlockedCount).toBe(1);
+    expect(getTotalBlockedSync()).toBe(1);
+
+    // Additional matches must refresh matched_rules logs and advance totalBlockedCount
+    matchCount = 3;
+    const logsState = (await controller.handleRuntimeMessage(
+      { type: 'GET_TAB_BLOCK_LOGS', tabId: 1 },
+      LOGS_SENDER,
+    )) as TabBlockLogsState;
+    expect(logsState.networkBlocked).toBe(3);
+    expect(logsState.networkLogs).toHaveLength(3);
+
+    const secondPopup = (await controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(secondPopup.totalBlockedCount).toBe(3);
+    expect(getTotalBlockedSync()).toBe(3);
+  });
+
+  it('revives a bfcache-restored documentId on GET_CONTENT_STATE and retires the previous doc', async () => {
+    const { controller, getTabStatsSync } = createHarness();
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    // Navigate to doc-2 (retires doc-1)
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-2' },
+    );
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/doc2.js',
+      resourceType: 'script',
+      documentId: 'doc-2',
+      frameId: 0,
+    });
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(1);
+
+    // Back-forward cache restores doc-1 -> doc-1 becomes active again, doc-2 is retired
+    await controller.handleRuntimeMessage(
+      { type: 'GET_CONTENT_STATE' },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    expect(getTabStatsSync(1)?.documentId).toBe('doc-1');
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(0);
+
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/late-doc2.js',
+      resourceType: 'script',
+      documentId: 'doc-2',
+      frameId: 0,
+    });
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(0);
+
+    await controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/bfcache-doc1.js',
+      resourceType: 'script',
+      documentId: 'doc-1',
+      frameId: 0,
+    });
+    await controller.handleRuntimeMessage(
+      { type: 'REPORT_COSMETIC_COUNT', count: 2 },
+      { ...CONTENT_SENDER, documentId: 'doc-1' },
+    );
+    expect(getTabStatsSync(1)?.networkBlocked).toBe(1);
+    expect(getTabStatsSync(1)?.cosmeticHidden).toBe(2);
+  });
+
+  it('prevents double-counting between getMatchedRules fallback and in-flight/late debug events', async () => {
+    // Case A: debug event arrives while getMatchedRules is in flight
+    const harnessA = createHarness();
+    const matchTsA = Date.now();
+    const matchedStarted = createDeferred<void>();
+    const matchedGate = createDeferred<void>();
+    harnessA.deps.getMatchedRules = vi.fn(async () => {
+      matchedStarted.resolve();
+      await matchedGate.promise;
+      return {
+        rulesMatchedInfo: [
+          { rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID }, tabId: 1, timeStamp: matchTsA },
+        ],
+      };
+    });
+
+    const popupPromiseA = harnessA.controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    );
+    await matchedStarted.promise;
+    const rulePromiseA = harnessA.controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/race.js',
+      resourceType: 'script',
+      timeStamp: matchTsA,
+    });
+    matchedGate.resolve();
+    await Promise.all([popupPromiseA, rulePromiseA]);
+    expect(harnessA.getTabStatsSync(1)?.networkBlocked).toBe(1);
+
+    // Case B: fallback records match before late debug event arrives for the same ruleId/timeStamp
+    const harnessB = createHarness();
+    const matchTsB = Date.now();
+    harnessB.deps.getMatchedRules = vi.fn(async () => ({
+      rulesMatchedInfo: [
+        { rule: { ruleId: 1, rulesetId: STATIC_RULESET_ID }, tabId: 1, timeStamp: matchTsB },
+      ],
+    }));
+
+    const popupB = (await harnessB.controller.handleRuntimeMessage(
+      { type: 'GET_POPUP_STATE', tabId: 1 },
+      POPUP_SENDER,
+    )) as PopupState;
+    expect(popupB.currentTab.networkBlocked).toBe(1);
+
+    await harnessB.controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 1,
+      url: 'https://doubleclick.net/late.js',
+      resourceType: 'script',
+      timeStamp: matchTsB + 10,
+    });
+    expect(harnessB.getTabStatsSync(1)?.networkBlocked).toBe(1);
+    expect(harnessB.getTabStatsSync(1)?.networkLogs).toHaveLength(1);
+    expect(harnessB.getTabStatsSync(1)?.networkLogs[0].source).toBe('debug');
+
+    // A genuinely new second block still increments to 2
+    await harnessB.controller.handleRuleMatched({
+      tabId: 1,
+      ruleId: 2,
+      url: 'https://googlesyndication.com/second.js',
+      resourceType: 'script',
+      timeStamp: matchTsB + 20,
+    });
+    expect(harnessB.getTabStatsSync(1)?.networkBlocked).toBe(2);
   });
 });

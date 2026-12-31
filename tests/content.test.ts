@@ -176,4 +176,100 @@ describe('content script cosmetic controller', () => {
 
     controller.stopObserver();
   });
+
+  it('retries GET_CONTENT_STATE on prerenderingchange when document starts prerendering', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '<ins class="adsbygoogle"></ins>';
+
+    let getCount = 0;
+    const runtime = {
+      id: 'ext-id-123',
+      onMessage: { addListener: vi.fn() },
+      sendMessage: vi.fn((msg: { type: string }) => {
+        if (msg.type === 'GET_CONTENT_STATE') {
+          getCount += 1;
+          return Promise.resolve(
+            getCount === 1 ? { error: 'FORBIDDEN_SENDER' } : { shouldHide: true },
+          );
+        }
+        return Promise.resolve({ ok: true });
+      }),
+    };
+
+    Object.defineProperty(document, 'prerendering', { value: true, configurable: true });
+    try {
+      const { controller, initPromise } = bindContentRuntime(
+        document,
+        runtime,
+        () => 'https://news.example.com/',
+      );
+      await initPromise;
+      expect(getCount).toBe(1);
+      expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).toBeNull();
+
+      Object.defineProperty(document, 'prerendering', { value: false, configurable: true });
+      document.dispatchEvent(new Event('prerenderingchange'));
+      await vi.waitFor(() => {
+        expect(getCount).toBe(2);
+        expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).not.toBeNull();
+      });
+
+      controller.stopObserver();
+    } finally {
+      delete (document as Document & { prerendering?: boolean }).prerendering;
+    }
+  });
+
+  it('resyncs state and re-reports cosmetic count on bfcache pageshow restore', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = '<ins class="adsbygoogle"></ins>';
+
+    const winTarget = new EventTarget();
+    let shouldHide = true;
+    const reportCalls: Array<{ count: number }> = [];
+    const runtime = {
+      id: 'ext-id-123',
+      onMessage: { addListener: vi.fn() },
+      sendMessage: vi.fn((msg: { type: string; count?: number }) => {
+        if (msg.type === 'GET_CONTENT_STATE') {
+          return Promise.resolve({ shouldHide });
+        }
+        if (msg.type === 'REPORT_COSMETIC_COUNT') {
+          reportCalls.push({ count: msg.count ?? -1 });
+        }
+        return Promise.resolve({ ok: true });
+      }),
+    };
+
+    const { controller, initPromise } = bindContentRuntime(
+      document,
+      runtime,
+      () => 'https://news.example.com/',
+      winTarget,
+    );
+    await initPromise;
+    expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).not.toBeNull();
+    expect(reportCalls).toEqual([{ count: 1 }]);
+
+    // Restore from bfcache while global protection is still ON -> must re-report count
+    const restoreOnEvent = new Event('pageshow') as PageTransitionEvent;
+    Object.defineProperty(restoreOnEvent, 'persisted', { value: true });
+    winTarget.dispatchEvent(restoreOnEvent);
+    await vi.waitFor(() => {
+      expect(reportCalls).toHaveLength(2);
+    });
+    expect(reportCalls[1]).toEqual({ count: 1 });
+
+    // Restore from bfcache after settings changed to OFF -> removes style and emits 0
+    shouldHide = false;
+    const restoreOffEvent = new Event('pageshow') as PageTransitionEvent;
+    Object.defineProperty(restoreOffEvent, 'persisted', { value: true });
+    winTarget.dispatchEvent(restoreOffEvent);
+    await vi.waitFor(() => {
+      expect(document.querySelector('style[data-simple-adblocker="cosmetic"]')).toBeNull();
+    });
+    expect(reportCalls.at(-1)).toEqual({ count: 0 });
+
+    controller.stopObserver();
+  });
 });

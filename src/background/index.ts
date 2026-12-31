@@ -39,7 +39,8 @@ const controller = createBackgroundController({
   getTab: (tabId) => chrome.tabs.get(tabId).catch(() => null),
   queryTabs: (queryInfo) => chrome.tabs.query(queryInfo),
   sendTabMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message),
-  setBadgeText: (details) => chrome.action.setBadgeText(details),
+  setBadgeText: (details) =>
+    chrome.action.setBadgeText(details as chrome.action.BadgeTextDetails),
   setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
 });
 

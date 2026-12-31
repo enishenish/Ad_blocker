@@ -213,6 +213,34 @@ test.describe('Simple AdBlocker Chrome MV3 E2E', () => {
     await expect(popup.locator('#status-badge')).toContainText('保護中');
     await expect(page.locator('#test-adsense')).toBeHidden();
 
+    // 4. SPA pushState navigation must preserve counts and continue tracking new ad blocks
+    const beforeSpaCount = Number(
+      (await popup.locator('#page-blocked-total').textContent()) ?? '0',
+    );
+    const spaBlocked = new Promise<void>((resolve) => {
+      const onFail = (req: { url: () => string }) => {
+        if (req.url().includes('spa-ad.js')) {
+          page.off('requestfailed', onFail);
+          resolve();
+        }
+      };
+      page.on('requestfailed', onFail);
+    });
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/spa-step-2');
+      const s = document.createElement('script');
+      s.src = 'https://doubleclick.net/spa-ad.js';
+      s.async = true;
+      document.body.appendChild(s);
+    });
+    await spaBlocked;
+    await expect
+      .poll(async () => {
+        await popup.reload({ waitUntil: 'domcontentloaded' });
+        return Number((await popup.locator('#page-blocked-total').textContent()) ?? '0');
+      })
+      .toBeGreaterThanOrEqual(beforeSpaCount + 1);
+
     await popup.close();
     await page.close();
   });
